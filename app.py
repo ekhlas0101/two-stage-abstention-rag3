@@ -30,7 +30,6 @@ DEFAULT_EMBEDDED_KEY = ""
 FALLBACK_MODELS = [
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
-    "gemma2-9b-it",
 ]
 
 def get_active_api_key():
@@ -539,11 +538,12 @@ def get_groq_client_and_model():
         for m in FALLBACK_MODELS:
             if m in available:
                 return client, m
-        if available:
-            return client, available[0]
+        for m in available:
+            if "llama" in m.lower() and "guard" not in m.lower() and "whisper" not in m.lower():
+                return client, m
     except Exception:
         pass
-    return client, "llama-3.1-8b-instant"
+    return client, FALLBACK_MODELS[0]
 
 def call_chat_with_fallback(client, model_name, messages, temperature=0.0, max_tokens=None):
     candidates = [model_name] + [m for m in FALLBACK_MODELS if m != model_name]
@@ -562,7 +562,7 @@ def call_chat_with_fallback(client, model_name, messages, temperature=0.0, max_t
         except Exception as e:
             last_err = e
             err_msg = str(e).lower()
-            if "404" in err_msg or "not_found" in err_msg or "notfound" in type(e).__name__.lower() or "model" in err_msg:
+            if any(k in err_msg for k in ("400", "404", "not_found", "decommissioned", "model", "invalid_request")):
                 continue
             raise
     raise last_err
@@ -572,11 +572,14 @@ def classify_intent_and_chat(query, client, model_name, kb_files_desc):
     clean_q = re.sub(r'[؟?!.،,\s]+', ' ', query.strip().lower()).strip()
     quick_chat_phrases = {
         "سلام", "درود", "خوبی", "چطوری", "سلام علیکم", "صبح بخیر", "شب بخیر", "تشکر", "ممنون",
+        "خوب استی", "خوب استی بخیر", "خوب هستی", "من هم خوشحالم", "من هم خوشهالم", "خوشحالم",
+        "به دری", "به دری صحبت کن", "فارسی صحبت کن",
         "merhaba", "selam", "nasılsın", "iyiyim", "teşekkürler", "sağol", "günaydın", "iyi akşamlar",
         "hi", "hello", "hey", "thanks", "slaaam", "salam"
     }
     service_keywords = (
         "چه خدمات", "چی خدمات", "چیکار میت", "چیکار میکنی", "کی هستی", "تو کی هستی", "معرفی کن",
+        "اسم تو چیست", "نام تو چیست", "به دری", "صحبت کن", "خوب استی", "خوشحال", "خوشهال",
         "ne işe yarar", "hangi hizmet", "neler yapabilirsin", "sen kimsin", "yardım"
     )
     is_chat = (clean_q in quick_chat_phrases) or any(kw in clean_q for kw in service_keywords)
@@ -585,19 +588,24 @@ def classify_intent_and_chat(query, client, model_name, kb_files_desc):
         res, active_model = call_chat_with_fallback(
             client,
             active_model,
-            messages=[{"role": "user", "content": f"Classify as CHAT (greetings, small talk, asking about this assistant) or RAG (factual/legal question). Reply ONLY CHAT or RAG.\nMessage: {query}"}],
+            messages=[{"role": "user", "content": f"Classify as CHAT (greetings, small talk, politeness, language preference, asking about this assistant) or RAG (factual/legal question). Reply ONLY CHAT or RAG.\nMessage: {query}"}],
             temperature=0.0,
-            max_tokens=200
+            max_tokens=20
         )
         out = (res.choices[0].message.content or "").strip().upper()
         if "CHAT" in out and "RAG" not in out:
             is_chat = True
 
     if is_chat:
-        lang_inst = "به زبان دری روان، محترمانه و صمیمی" if selected_lang == "دری (فارسی)" else "Akıcı, nazik ve samimi bir Türkçe ile"
+        if selected_lang == "دری (فارسی)":
+            lang_inst = "فقط و فقط به زبان فارسی دری روان، محترمانه و صمیمی پاسخ بده. هرگز به زبان عربی یا انگلیسی ننویس."
+        else:
+            lang_inst = "Sadece akıcı, nazik ve samimi bir Türkçe ile yanıt ver. Asla Arapça veya başka bir dil kullanma."
+
         chat_prompt = f"""تو دستیار هوشمند «سیستم RAG با خودداری دو مرحله‌ای» هستی.
-{lang_inst} پاسخ کوتاه، گرم و مفید بده.
-اگر درباره خدماتت پرسید، توضیح بده که می‌توانی به سؤالات دقیق حقوقی و تخصصی بر اساس اسناد آموزش‌داده‌شده ({kb_files_desc}) پاسخ مستند بدهی و با سیستم دروغ‌سنجی دو مرحله‌ای از توهم جلوگیری می‌کنی.
+{lang_inst}
+پاسخ کوتاه، گرم و مفید بده.
+اگر کاربر درباره خدماتت پرسید، توضیح بده که می‌توانی به سؤالات دقیق حقوقی و تخصصی بر اساس اسناد آموزش‌داده‌شده ({kb_files_desc}) پاسخ مستند بدهی و با سیستم دروغ‌سنجی دو مرحله‌ای از توهم جلوگیری می‌کنی.
 پیام کاربر: {query}"""
         chat_res, active_model = call_chat_with_fallback(
             client,
