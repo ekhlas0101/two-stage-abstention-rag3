@@ -27,15 +27,19 @@ META_FILE = os.path.join(KB_DIR, "metadata.json")
 SESSIONS_FILE = os.path.join(KB_DIR, "sessions.json")
 
 DEFAULT_EMBEDDED_KEY = ""
-FALLBACK_MODELS = [
+PREFERRED_MODELS = [
     "llama-3.3-70b-versatile",
     "llama-3.1-8b-instant",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "qwen/qwen3-32b",
+    "deepseek-r1-distill-llama-70b",
 ]
+EXCLUDED_MODEL_KEYWORDS = ("whisper", "guard", "tts", "audio", "embed", "prompt-guard", "safeguard")
 
 def get_active_api_key():
     try:
-        if "GROQ_API_KEY" in st.secrets and st.secrets["GROQ_API_KEY"].strip():
-            return st.secrets["GROQ_API_KEY"].strip()
+        if "GROQ_API_KEY" in st.secrets and str(st.secrets["GROQ_API_KEY"]).strip():
+            return str(st.secrets["GROQ_API_KEY"]).strip()
     except Exception:
         pass
     env_key = os.getenv("GROQ_API_KEY", "").strip()
@@ -527,29 +531,39 @@ def retrieve_top_candidates(query, chunks, top_k=4):
     scored.sort(key=lambda x: x[0], reverse=True)
     return [c for _, c in scored[:top_k]]
 
-def get_groq_client_and_model():
+def _is_chat_candidate(model_id):
+    low = model_id.lower()
+    return not any(k in low for k in EXCLUDED_MODEL_KEYWORDS)
+
+def get_groq_client_and_models():
     active_key = get_active_api_key()
     if not active_key or not active_key.isascii():
-        return None, None
+        return None, []
     client = Groq(api_key=active_key)
+    ordered = []
     try:
         models_resp = client.models.list()
-        available = [m.id for m in getattr(models_resp, "data", []) if getattr(m, "id", None)]
-        for m in FALLBACK_MODELS:
-            if m in available:
-                return client, m
+        available = [
+            m.id for m in getattr(models_resp, "data", [])
+            if getattr(m, "id", None) and _is_chat_candidate(m.id)
+        ]
+        for m in PREFERRED_MODELS:
+            if m in available and m not in ordered:
+                ordered.append(m)
         for m in available:
-            if "llama" in m.lower() and "guard" not in m.lower() and "whisper" not in m.lower():
-                return client, m
+            if m not in ordered:
+                ordered.append(m)
     except Exception:
         pass
-    return client, FALLBACK_MODELS[0]
+    for m in PREFERRED_MODELS:
+        if m not in ordered:
+            ordered.append(m)
+    return client, ordered
 
-def call_chat_with_fallback(client, model_name, messages, temperature=0.0, max_tokens=None):
-    candidates = [model_name] + [m for m in FALLBACK_MODELS if m != model_name]
+def call_chat_with_fallback(client, model_candidates, messages, temperature=0.0, max_tokens=None):
     seen = set()
     last_err = None
-    for m in candidates:
+    for m in model_candidates:
         if not m or m in seen:
             continue
         seen.add(m)
@@ -558,24 +572,24 @@ def call_chat_with_fallback(client, model_name, messages, temperature=0.0, max_t
             if max_tokens is not None:
                 kwargs["max_tokens"] = max_tokens
             resp = client.chat.completions.create(**kwargs)
-            return resp, m
+            return resp, [m] + [x for x in model_candidates if x != m]
         except Exception as e:
             last_err = e
             err_msg = str(e).lower()
-            if any(k in err_msg for k in ("400", "404", "not_found", "decommissioned", "model", "invalid_request")):
+            if any(k in err_msg for k in ("400", "404", "not_found", "decommissioned", "model", "invalid_request", "does not exist")):
                 continue
             raise
     raise last_err
 
-def classify_intent_and_chat(query, client, model_name, kb_files_desc):
-    active_model = model_name
+def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
+    active_models = list(model_candidates)
     clean_q = re.sub(r'[؟?!.،,\s]+', ' ', query.strip().lower()).strip()
     quick_chat_phrases = {
         "سلام", "درود", "خوبی", "چطوری", "سلام علیکم", "صبح بخیر", "شب بخیر", "تشکر", "ممنون",
         "خوب استی", "خوب استی بخیر", "خوب هستی", "من هم خوشحالم", "من هم خوشهالم", "خوشحالم",
         "به دری", "به دری صحبت کن", "فارسی صحبت کن",
         "merhaba", "selam", "nasılsın", "iyiyim", "teşekkürler", "sağol", "günaydın", "iyi akşamlar",
-        "hi", "hello", "hey", "thanks", "slaaam", "salam"
+        "hi", "hello", "hey", "thanks", "slaaam", "salam", "سلم"
     }
     service_keywords = (
         "چه خدمات", "چی خدمات", "چیکار میت", "چیکار میکنی", "کی هستی", "تو کی هستی", "معرفی کن",
@@ -585,9 +599,9 @@ def classify_intent_and_chat(query, client, model_name, kb_files_desc):
     is_chat = (clean_q in quick_chat_phrases) or any(kw in clean_q for kw in service_keywords)
 
     if not is_chat and len(clean_q.split()) <= 8:
-        res, active_model = call_chat_with_fallback(
+        res, active_models = call_chat_with_fallback(
             client,
-            active_model,
+            active_models,
             messages=[{"role": "user", "content": f"Classify as CHAT (greetings, small talk, politeness, language preference, asking about this assistant) or RAG (factual/legal question). Reply ONLY CHAT or RAG.\nMessage: {query}"}],
             temperature=0.0,
             max_tokens=20
@@ -607,17 +621,17 @@ def classify_intent_and_chat(query, client, model_name, kb_files_desc):
 پاسخ کوتاه، گرم و مفید بده.
 اگر کاربر درباره خدماتت پرسید، توضیح بده که می‌توانی به سؤالات دقیق حقوقی و تخصصی بر اساس اسناد آموزش‌داده‌شده ({kb_files_desc}) پاسخ مستند بدهی و با سیستم دروغ‌سنجی دو مرحله‌ای از توهم جلوگیری می‌کنی.
 پیام کاربر: {query}"""
-        chat_res, active_model = call_chat_with_fallback(
+        chat_res, active_models = call_chat_with_fallback(
             client,
-            active_model,
+            active_models,
             messages=[{"role": "user", "content": chat_prompt}],
             temperature=0.3
         )
-        return True, (chat_res.choices[0].message.content or "سلام! چطور می‌توانم کمکتان کنم؟").strip(), active_model
-    return False, None, active_model
+        return True, (chat_res.choices[0].message.content or "سلام! چطور می‌توانم کمکتان کنم؟").strip(), active_models
+    return False, None, active_models
 
 def run_two_stage_pipeline(query):
-    client, chosen_model = get_groq_client_and_model()
+    client, model_candidates = get_groq_client_and_models()
     if client is None:
         return {
             "decision": "ERROR", "final_answer": T["api_error"],
@@ -625,10 +639,13 @@ def run_two_stage_pipeline(query):
             "gen_score": None, "nli_label": None, "model_used": None
         }
 
+    chosen_model = model_candidates[0] if model_candidates else None
+
     try:
         if not force_hallucination:
             kb_desc = " ، ".join(st.session_state.kb_meta["files"]) if st.session_state.kb_meta else T["default_source"]
-            is_casual, casual_reply, chosen_model = classify_intent_and_chat(query, client, chosen_model, kb_desc)
+            is_casual, casual_reply, model_candidates = classify_intent_and_chat(query, client, model_candidates, kb_desc)
+            chosen_model = model_candidates[0] if model_candidates else chosen_model
             if is_casual:
                 return {
                     "decision": "CONVERSATIONAL_CHAT",
@@ -654,12 +671,13 @@ Question: {query}
 Respond ONLY with valid JSON in this exact format:
 {{"best_passage_index": 1, "relevance_score": 0.85}}"""
 
-        rr_res, chosen_model = call_chat_with_fallback(
+        rr_res, model_candidates = call_chat_with_fallback(
             client,
-            chosen_model,
+            model_candidates,
             messages=[{"role": "user", "content": rerank_prompt}],
             temperature=0.0
         )
+        chosen_model = model_candidates[0] if model_candidates else chosen_model
         rr_raw = rr_res.choices[0].message.content or ""
         score_match = re.search(r'"relevance_score"\s*:\s*([0-9.]+)', rr_raw)
         idx_match = re.search(r'"best_passage_index"\s*:\s*(\d+)', rr_raw)
@@ -692,12 +710,13 @@ Context:
 
 Question: {query}
 Answer:"""
-            chat_completion, chosen_model = call_chat_with_fallback(
+            chat_completion, model_candidates = call_chat_with_fallback(
                 client,
-                chosen_model,
+                model_candidates,
                 messages=[{"role": "user", "content": gen_prompt}],
                 temperature=0.0
             )
+            chosen_model = model_candidates[0] if model_candidates else chosen_model
             draft_answer = (chat_completion.choices[0].message.content or "").strip()
 
         ragas_prompt = f"""You are a Ragas Faithfulness Evaluator.
@@ -713,12 +732,13 @@ Generated Answer:
 Respond ONLY with valid JSON in this exact format:
 {{"faithfulness_score": 0.95, "verdict": "entailment"}}"""
 
-        f_res, chosen_model = call_chat_with_fallback(
+        f_res, model_candidates = call_chat_with_fallback(
             client,
-            chosen_model,
+            model_candidates,
             messages=[{"role": "user", "content": ragas_prompt}],
             temperature=0.0
         )
+        chosen_model = model_candidates[0] if model_candidates else chosen_model
         f_raw = f_res.choices[0].message.content or ""
         f_match = re.search(r'"faithfulness_score"\s*:\s*([0-9.]+)', f_raw)
         v_match = re.search(r'"verdict"\s*:\s*"([^"]+)"', f_raw)
