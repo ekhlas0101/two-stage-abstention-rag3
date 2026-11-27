@@ -18,12 +18,20 @@ st.set_page_config(
 )
 
 KB_DIR = "knowledge_base"
+if os.path.exists(KB_DIR) and not os.path.isdir(KB_DIR):
+    os.remove(KB_DIR)
+os.makedirs(KB_DIR, exist_ok=True)
+
 CHUNKS_FILE = os.path.join(KB_DIR, "chunks.json")
 META_FILE = os.path.join(KB_DIR, "metadata.json")
 SESSIONS_FILE = os.path.join(KB_DIR, "sessions.json")
-os.makedirs(KB_DIR, exist_ok=True)
 
 DEFAULT_EMBEDDED_KEY = ""
+FALLBACK_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "gemma2-9b-it",
+]
 
 def get_active_api_key():
     try:
@@ -525,20 +533,47 @@ def get_groq_client_and_model():
     if not active_key or not active_key.isascii():
         return None, None
     client = Groq(api_key=active_key)
-    preferred = ["llama-3.3-70b-versatile", "qwen/qwen3-32b", "llama-3.1-8b-instant"]
     try:
-        available = [m.id for m in client.models.list().data]
-        chosen = next((m for m in preferred if m in available), "llama-3.3-70b-versatile")
+        models_resp = client.models.list()
+        available = [m.id for m in getattr(models_resp, "data", []) if getattr(m, "id", None)]
+        for m in FALLBACK_MODELS:
+            if m in available:
+                return client, m
+        if available:
+            return client, available[0]
     except Exception:
-        chosen = "llama-3.3-70b-versatile"
-    return client, chosen
+        pass
+    return client, "llama-3.1-8b-instant"
+
+def call_chat_with_fallback(client, model_name, messages, temperature=0.0, max_tokens=None):
+    candidates = [model_name] + [m for m in FALLBACK_MODELS if m != model_name]
+    seen = set()
+    last_err = None
+    for m in candidates:
+        if not m or m in seen:
+            continue
+        seen.add(m)
+        try:
+            kwargs = {"messages": messages, "model": m, "temperature": temperature}
+            if max_tokens is not None:
+                kwargs["max_tokens"] = max_tokens
+            resp = client.chat.completions.create(**kwargs)
+            return resp, m
+        except Exception as e:
+            last_err = e
+            err_msg = str(e).lower()
+            if "404" in err_msg or "not_found" in err_msg or "notfound" in type(e).__name__.lower() or "model" in err_msg:
+                continue
+            raise
+    raise last_err
 
 def classify_intent_and_chat(query, client, model_name, kb_files_desc):
+    active_model = model_name
     clean_q = re.sub(r'[؟?!.،,\s]+', ' ', query.strip().lower()).strip()
     quick_chat_phrases = {
         "سلام", "درود", "خوبی", "چطوری", "سلام علیکم", "صبح بخیر", "شب بخیر", "تشکر", "ممنون",
         "merhaba", "selam", "nasılsın", "iyiyim", "teşekkürler", "sağol", "günaydın", "iyi akşamlar",
-        "hi", "hello", "hey", "thanks"
+        "hi", "hello", "hey", "thanks", "slaaam", "salam"
     }
     service_keywords = (
         "چه خدمات", "چی خدمات", "چیکار میت", "چیکار میکنی", "کی هستی", "تو کی هستی", "معرفی کن",
@@ -547,9 +582,10 @@ def classify_intent_and_chat(query, client, model_name, kb_files_desc):
     is_chat = (clean_q in quick_chat_phrases) or any(kw in clean_q for kw in service_keywords)
 
     if not is_chat and len(clean_q.split()) <= 8:
-        res = client.chat.completions.create(
+        res, active_model = call_chat_with_fallback(
+            client,
+            active_model,
             messages=[{"role": "user", "content": f"Classify as CHAT (greetings, small talk, asking about this assistant) or RAG (factual/legal question). Reply ONLY CHAT or RAG.\nMessage: {query}"}],
-            model=model_name,
             temperature=0.0,
             max_tokens=200
         )
@@ -563,13 +599,14 @@ def classify_intent_and_chat(query, client, model_name, kb_files_desc):
 {lang_inst} پاسخ کوتاه، گرم و مفید بده.
 اگر درباره خدماتت پرسید، توضیح بده که می‌توانی به سؤالات دقیق حقوقی و تخصصی بر اساس اسناد آموزش‌داده‌شده ({kb_files_desc}) پاسخ مستند بدهی و با سیستم دروغ‌سنجی دو مرحله‌ای از توهم جلوگیری می‌کنی.
 پیام کاربر: {query}"""
-        chat_res = client.chat.completions.create(
+        chat_res, active_model = call_chat_with_fallback(
+            client,
+            active_model,
             messages=[{"role": "user", "content": chat_prompt}],
-            model=model_name,
             temperature=0.3
         )
-        return True, (chat_res.choices[0].message.content or "سلام! چطور می‌توانم کمکتان کنم؟").strip()
-    return False, None
+        return True, (chat_res.choices[0].message.content or "سلام! چطور می‌توانم کمکتان کنم؟").strip(), active_model
+    return False, None, active_model
 
 def run_two_stage_pipeline(query):
     client, chosen_model = get_groq_client_and_model()
@@ -580,25 +617,26 @@ def run_two_stage_pipeline(query):
             "gen_score": None, "nli_label": None, "model_used": None
         }
 
-    if not force_hallucination:
-        kb_desc = " ، ".join(st.session_state.kb_meta["files"]) if st.session_state.kb_meta else T["default_source"]
-        is_casual, casual_reply = classify_intent_and_chat(query, client, chosen_model, kb_desc)
-        if is_casual:
-            return {
-                "decision": "CONVERSATIONAL_CHAT",
-                "final_answer": casual_reply,
-                "retrieved_doc": "N/A (گفتگوی روزمره / راهنمای خدمات)",
-                "ret_score": None,
-                "draft_answer": casual_reply,
-                "gen_score": None,
-                "nli_label": "Intent: CHAT",
-                "model_used": chosen_model
-            }
+    try:
+        if not force_hallucination:
+            kb_desc = " ، ".join(st.session_state.kb_meta["files"]) if st.session_state.kb_meta else T["default_source"]
+            is_casual, casual_reply, chosen_model = classify_intent_and_chat(query, client, chosen_model, kb_desc)
+            if is_casual:
+                return {
+                    "decision": "CONVERSATIONAL_CHAT",
+                    "final_answer": casual_reply,
+                    "retrieved_doc": "N/A (گفتگوی روزمره / راهنمای خدمات)",
+                    "ret_score": None,
+                    "draft_answer": casual_reply,
+                    "gen_score": None,
+                    "nli_label": "Intent: CHAT",
+                    "model_used": chosen_model
+                }
 
-    candidates = retrieve_top_candidates(query, st.session_state.chunks, top_k=4)
-    candidates_text = "\n\n".join([f"[Passage {i+1}]:\n{c}" for i, c in enumerate(candidates)])
+        candidates = retrieve_top_candidates(query, st.session_state.chunks, top_k=4)
+        candidates_text = "\n\n".join([f"[Passage {i+1}]:\n{c}" for i, c in enumerate(candidates)])
 
-    rerank_prompt = f"""You are a strict Cross-Lingual Retrieval Evaluator.
+        rerank_prompt = f"""You are a strict Cross-Lingual Retrieval Evaluator.
 Given a Question (which may be in Dari/Persian, Turkish, or English) and candidate Passages (which may be in Turkish or Persian), select the single most relevant passage and assign a relevance score between 0.0 and 1.0 (where 0.0 means completely unrelated and 1.0 means it directly contains the exact answer).
 
 Question: {query}
@@ -608,51 +646,53 @@ Question: {query}
 Respond ONLY with valid JSON in this exact format:
 {{"best_passage_index": 1, "relevance_score": 0.85}}"""
 
-    rr_res = client.chat.completions.create(
-        messages=[{"role": "user", "content": rerank_prompt}],
-        model=chosen_model,
-        temperature=0.0
-    )
-    rr_raw = rr_res.choices[0].message.content or ""
-    score_match = re.search(r'"relevance_score"\s*:\s*([0-9.]+)', rr_raw)
-    idx_match = re.search(r'"best_passage_index"\s*:\s*(\d+)', rr_raw)
+        rr_res, chosen_model = call_chat_with_fallback(
+            client,
+            chosen_model,
+            messages=[{"role": "user", "content": rerank_prompt}],
+            temperature=0.0
+        )
+        rr_raw = rr_res.choices[0].message.content or ""
+        score_match = re.search(r'"relevance_score"\s*:\s*([0-9.]+)', rr_raw)
+        idx_match = re.search(r'"best_passage_index"\s*:\s*(\d+)', rr_raw)
 
-    ret_prob = float(score_match.group(1)) if score_match else 0.0
-    ret_prob = max(0.0, min(1.0, ret_prob))
-    best_idx = (int(idx_match.group(1)) - 1) if idx_match else 0
-    best_idx = max(0, min(len(candidates) - 1, best_idx))
-    retrieved_doc = candidates[best_idx]
+        ret_prob = float(score_match.group(1)) if score_match else 0.0
+        ret_prob = max(0.0, min(1.0, ret_prob))
+        best_idx = (int(idx_match.group(1)) - 1) if idx_match else 0
+        best_idx = max(0, min(len(candidates) - 1, best_idx))
+        retrieved_doc = candidates[best_idx]
 
-    if ret_prob < tau_ret:
-        return {
-            "decision": "ABSTAINED_STAGE_1",
-            "final_answer": T["abstain_1"],
-            "retrieved_doc": retrieved_doc,
-            "ret_score": ret_prob,
-            "draft_answer": None,
-            "gen_score": None,
-            "nli_label": None,
-            "model_used": chosen_model
-        }
+        if ret_prob < tau_ret:
+            return {
+                "decision": "ABSTAINED_STAGE_1",
+                "final_answer": T["abstain_1"],
+                "retrieved_doc": retrieved_doc,
+                "ret_score": ret_prob,
+                "draft_answer": None,
+                "gen_score": None,
+                "nli_label": None,
+                "model_used": chosen_model
+            }
 
-    if force_hallucination:
-        draft_answer = T["fake_hallucination"]
-    else:
-        gen_prompt = f"""{T['sys_prompt']}
+        if force_hallucination:
+            draft_answer = T["fake_hallucination"]
+        else:
+            gen_prompt = f"""{T['sys_prompt']}
 
 Context:
 {retrieved_doc}
 
 Question: {query}
 Answer:"""
-        chat_completion = client.chat.completions.create(
-            messages=[{"role": "user", "content": gen_prompt}],
-            model=chosen_model,
-            temperature=0.0
-        )
-        draft_answer = (chat_completion.choices[0].message.content or "").strip()
+            chat_completion, chosen_model = call_chat_with_fallback(
+                client,
+                chosen_model,
+                messages=[{"role": "user", "content": gen_prompt}],
+                temperature=0.0
+            )
+            draft_answer = (chat_completion.choices[0].message.content or "").strip()
 
-    ragas_prompt = f"""You are a Ragas Faithfulness Evaluator.
+        ragas_prompt = f"""You are a Ragas Faithfulness Evaluator.
 Evaluate whether every claim in the Generated Answer is strictly supported by and inferred from the Given Context.
 Any claim not directly supported by the Context must result in a low score (near 0.0).
 
@@ -665,23 +705,35 @@ Generated Answer:
 Respond ONLY with valid JSON in this exact format:
 {{"faithfulness_score": 0.95, "verdict": "entailment"}}"""
 
-    f_res = client.chat.completions.create(
-        messages=[{"role": "user", "content": ragas_prompt}],
-        model=chosen_model,
-        temperature=0.0
-    )
-    f_raw = f_res.choices[0].message.content or ""
-    f_match = re.search(r'"faithfulness_score"\s*:\s*([0-9.]+)', f_raw)
-    v_match = re.search(r'"verdict"\s*:\s*"([^"]+)"', f_raw)
+        f_res, chosen_model = call_chat_with_fallback(
+            client,
+            chosen_model,
+            messages=[{"role": "user", "content": ragas_prompt}],
+            temperature=0.0
+        )
+        f_raw = f_res.choices[0].message.content or ""
+        f_match = re.search(r'"faithfulness_score"\s*:\s*([0-9.]+)', f_raw)
+        v_match = re.search(r'"verdict"\s*:\s*"([^"]+)"', f_raw)
 
-    faith_score = float(f_match.group(1)) if f_match else 0.0
-    faith_score = max(0.0, min(1.0, faith_score))
-    verdict_label = v_match.group(1) if v_match else ("entailment" if faith_score >= tau_gen else "contradiction")
+        faith_score = float(f_match.group(1)) if f_match else 0.0
+        faith_score = max(0.0, min(1.0, faith_score))
+        verdict_label = v_match.group(1) if v_match else ("entailment" if faith_score >= tau_gen else "contradiction")
 
-    if faith_score < tau_gen:
+        if faith_score < tau_gen:
+            return {
+                "decision": "ABSTAINED_STAGE_2",
+                "final_answer": T["abstain_2"],
+                "retrieved_doc": retrieved_doc,
+                "ret_score": ret_prob,
+                "draft_answer": draft_answer,
+                "gen_score": faith_score,
+                "nli_label": verdict_label,
+                "model_used": chosen_model
+            }
+
         return {
-            "decision": "ABSTAINED_STAGE_2",
-            "final_answer": T["abstain_2"],
+            "decision": "VERIFIED_ANSWER",
+            "final_answer": draft_answer,
             "retrieved_doc": retrieved_doc,
             "ret_score": ret_prob,
             "draft_answer": draft_answer,
@@ -689,17 +741,17 @@ Respond ONLY with valid JSON in this exact format:
             "nli_label": verdict_label,
             "model_used": chosen_model
         }
-
-    return {
-        "decision": "VERIFIED_ANSWER",
-        "final_answer": draft_answer,
-        "retrieved_doc": retrieved_doc,
-        "ret_score": ret_prob,
-        "draft_answer": draft_answer,
-        "gen_score": faith_score,
-        "nli_label": verdict_label,
-        "model_used": chosen_model
-    }
+    except Exception as exc:
+        return {
+            "decision": "ERROR",
+            "final_answer": f"{T['api_error']} ({type(exc).__name__}: {exc})",
+            "retrieved_doc": None,
+            "ret_score": None,
+            "draft_answer": None,
+            "gen_score": None,
+            "nli_label": None,
+            "model_used": chosen_model
+        }
 
 def render_clean_turn(entry):
     res = entry["result"]
