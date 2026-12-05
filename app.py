@@ -35,12 +35,18 @@ PREFERRED_MODELS = [
     "openai/gpt-oss-120b",
     "openai/gpt-oss-20b",
     "allam-2-7b",
-    "llama-3.1-8b-instant",
 ]
 
 EXCLUDED_MODEL_KEYWORDS = (
     "whisper", "guard", "tts", "orpheus", "playai", "compound", "vision", "safeguard", "embed"
 )
+
+def strip_thinking_tags(text):
+    if not text:
+        return ""
+    cleaned = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r'<think>.*', '', cleaned, flags=re.DOTALL | re.IGNORECASE)
+    return cleaned.strip()
 
 def get_active_api_key():
     try:
@@ -114,7 +120,7 @@ TEXTS = {
         "chunks_unit": "قطعه",
         "active_session_badge": "📁 دسته:",
         "chat_placeholder": "سؤال خود را به زبان دری یا ترکی بنویسید (یا سلام کنید)...",
-        "spinner_process": "در حال درک معنا، بازنویسی چندزبانه و بررسی دروازه‌ها...",
+        "spinner_process": "در حال ترجمه حقوقی، جستجو در اسناد و بررسی دو دروازه...",
         "verified_badge": "✅ پاسخ تأیید شده (مطابق با منبع)",
         "conversational_badge": "💬 دستیار هوشمند (پاسخ گفتگویی / راهنما)",
         "abstain_1": "⚠️ **خودداری در مرحله اول (Retrieval Abstention):** در اسناد آموزش‌داده‌شده اطلاعات مرتبط و کافی برای پاسخ به این پرسش یافت نشد.",
@@ -124,14 +130,14 @@ TEXTS = {
         "metric_ret": "امتیاز دروازه اول (Retrieval)",
         "metric_gen": "امتیاز دروغ‌سنجی دروازه دوم (Ragas Faithfulness)",
         "threshold_prefix": "آستانه:",
-        "expanded_query_label": "بازنویسی هوشمند و معادل‌سازی چندزبانه سؤال:",
+        "expanded_query_label": "ترجمه حقوقی و کلمات کلیدی استخراج‌شده برای جستجو:",
         "draft_label": "پاسخ خام مدل قبل از فیلتر:",
         "doc_label": "سند بازیابی‌شده از پایگاه دانش:",
         "nli_prefix": "داور Ragas:",
         "sim_hallucination": "🧪 شبیه‌سازی عمدی توهم (تست دروازه دوم)",
         "sim_help": "با فعال کردن این گزینه، مدل عمداً پاسخی خلاف متن سند می‌سازد.",
         "fake_hallucination": "بر اساس قوانین موجود، پایتخت ترکیه شهر استانبول است و زبان رسمی آن انگلیسی تعیین شده است.",
-        "sys_prompt": "تو یک دستیار حقوقی دقیق هستی که فقط و فقط بر اساس متن (Context) داده شده، پاسخ را در قالب یک جمله کامل، روشن و مستند به زبان دری روان می‌نویسی. از دادن پاسخ‌های تک‌کلمه‌ای خودداری کن و هیچ اطلاعاتی خارج از متن اضافه نکن."
+        "sys_prompt": "تو یک دستیار حقوقی دقیق هستی که فقط و فقط بر اساس متن (Context) داده شده، پاسخ را در قالب جملات کامل، روشن و مستند (با ذکر شماره ماده در صورت وجود) به زبان فارسی دری روان می‌نویسی. هیچ اطلاعاتی خارج از متن اضافه نکن."
     },
     "Türkçe": {
         "dir": "ltr",
@@ -191,7 +197,7 @@ TEXTS = {
         "sim_hallucination": "🧪 Kasıtlı Yanılsama Simülasyonu (2. Kapı Testi)",
         "sim_help": "İşaretlendiğinde model kasıtlı olarak bağlama aykırı bir yanıt üretir.",
         "fake_hallucination": "Mevcut yasalara göre Türkiye'nin başkenti İstanbul'dur ve resmi dili İngilizce olarak belirlenmiştir.",
-        "sys_prompt": "Sen sadece verilen bağlama (Context) göre cevap veren katı kurallı bir hukuk asistanısın. Cevabını tek kelimelik değil, bağlamdaki ifadeye dayanan tam ve kurallı bir Türkçe cümle halinde yaz. Bağlamda yazmayan hiçbir bilgiyi kesinlikle ekleme."
+        "sys_prompt": "Sen sadece verilen bağlama (Context) göre cevap veren katı kurallı bir hukuk asistanısın. Cevabını madde numarasına atıf yaparak tam ve kurallı bir Türkçe cümle halinde yaz. Bağlamda yazmayan hiçbir bilgiyi kesinlikle ekleme."
     }
 }
 
@@ -510,7 +516,7 @@ def tokenize_text(text):
     text = re.sub(r'[^\w\s]', ' ', text)
     return [w for w in text.split() if len(w) > 1]
 
-def retrieve_top_candidates(search_text, chunks, top_k=5):
+def retrieve_top_candidates(search_text, chunks, top_k=10):
     q_tokens = tokenize_text(search_text)
     if not q_tokens:
         return chunks[:top_k]
@@ -553,11 +559,9 @@ def get_groq_client_and_models():
             if getattr(m, "id", None)
             and not any(kw in m.id.lower() for kw in EXCLUDED_MODEL_KEYWORDS)
         ]
-        # ابتدا مدل‌های ترجیحی که در حساب زنده هستند
         for pref in PREFERRED_MODELS:
             if pref in live_ids and pref not in valid_models:
                 valid_models.append(pref)
-        # سپس بقیه مدل‌های فعال حساب
         for mid in live_ids:
             if mid not in valid_models:
                 valid_models.append(mid)
@@ -568,7 +572,7 @@ def get_groq_client_and_models():
         valid_models = list(PREFERRED_MODELS)
     return client, valid_models
 
-def call_chat_with_fallback(client, model_candidates, messages, temperature=0.0, max_tokens=None):
+def call_chat_with_fallback(client, model_candidates, messages, temperature=0.0):
     seen = set()
     last_err = None
     for m in model_candidates:
@@ -576,38 +580,44 @@ def call_chat_with_fallback(client, model_candidates, messages, temperature=0.0,
             continue
         seen.add(m)
         try:
-            kwargs = {"messages": messages, "model": m, "temperature": temperature}
-            if max_tokens is not None:
-                kwargs["max_tokens"] = max_tokens
-            resp = client.chat.completions.create(**kwargs)
-            return resp, m
+            resp = client.chat.completions.create(
+                messages=messages,
+                model=m,
+                temperature=temperature
+            )
+            raw_content = resp.choices[0].message.content or ""
+            clean_content = strip_thinking_tags(raw_content)
+            if clean_content:
+                return clean_content, m
         except Exception as e:
             last_err = e
             err_msg = str(e).lower()
             if any(k in err_msg for k in ("400", "404", "not_found", "decommissioned", "model", "invalid_request", "403", "access")):
                 continue
             raise
-    raise last_err
+    if last_err:
+        raise last_err
+    return "", model_candidates[0]
 
 def expand_and_translate_query(query, client, model_candidates):
-    expand_prompt = f"""You are a Multilingual Legal & Semantic Query Rewriter (Dari/Persian, Turkish, English).
-The user asked a question in colloquial or paraphrased language. Your job is to understand the exact core meaning and generate search-friendly equivalents in formal Turkish, formal Persian, and English, including legal/document synonyms (e.g., Dari 'بیرق' -> Persian 'پرچم' -> Turkish 'bayrak, al bayrak, renk, şekil'; 'پایتخت' -> 'başkent'; 'زبان' -> 'dil'; 'نظام حکومتی' -> 'devletin şekli, cumhuriyet').
+    expand_prompt = f"""You are an expert Turkish-Dari/Persian Legal Translator and Search Query Generator.
+Translate the user's question into formal Turkish legal terminology so it matches Turkish laws (such as Türk Medeni Kanunu, Türk Ceza Kanunu, İş Kanunu, Yabancılar ve Uluslararası Koruma Kanunu, Anayasa).
+
+Examples:
+- "در مورد اجازه کاری محصلان دوره ماستری در ترکیه چه قانونی است" -> "Türkiye'de yüksek lisans öğrencilerinin çalışma izni hakkı, yabancı öğrenci çalışma izni şartları, Madde 41"
+- "رنگ بیرق ترکیه چگونه است" -> "Türkiye bayrağının rengi ve şekli nasıldır, beyaz ay yıldızlı al bayrak, Madde 3"
+- "اجازه کاری چیست" -> "Çalışma izni nedir, yabancıların çalışma izni tanımı ve şartları"
 
 User Question: {query}
 
-Output ONLY a compact search query string containing:
-1) Formal Turkish paraphrase + Turkish keywords
-2) Formal Persian paraphrase + Persian keywords
-Do NOT answer the question. Output ONLY the expanded search text."""
+Output ONLY the formal Turkish legal search terms and question (no explanation, no thinking)."""
 
-    res, active_model = call_chat_with_fallback(
+    expanded, active_model = call_chat_with_fallback(
         client,
         model_candidates,
         messages=[{"role": "user", "content": expand_prompt}],
-        temperature=0.0,
-        max_tokens=150
+        temperature=0.0
     )
-    expanded = (res.choices[0].message.content or "").strip()
     return expanded if expanded else query, active_model
 
 def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
@@ -622,21 +632,20 @@ def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
     }
     service_keywords = (
         "چه خدمات", "چی خدمات", "چیکار میت", "چیکار میکنی", "کی هستی", "تو کی هستی", "معرفی کن",
+        "مواردی که میتوانی", "همکاری کنی", "چه کمکی", "چی کمکی", "قابلیت", "کارایی",
         "اسم تو چیست", "نام تو چیست", "به دری", "صحبت کن", "خوب استی", "خوشحال", "خوشهال",
-        "ne işe yarar", "hangi hizmet", "neler yapabilirsin", "sen kimsin", "yardım"
+        "ne işe yarar", "hangi hizmet", "neler yapabilirsin", "sen kimsin", "yardım", "nasıl yardımcı"
     )
     is_chat = (clean_q in quick_chat_phrases) or any(kw in clean_q for kw in service_keywords)
 
-    if not is_chat and len(clean_q.split()) <= 8:
-        res, active_model = call_chat_with_fallback(
+    if not is_chat and len(clean_q.split()) <= 12:
+        out, active_model = call_chat_with_fallback(
             client,
             model_candidates,
-            messages=[{"role": "user", "content": f"Classify as CHAT (greetings, small talk, politeness, language preference, asking about this assistant) or RAG (factual/legal question). Reply ONLY CHAT or RAG.\nMessage: {query}"}],
-            temperature=0.0,
-            max_tokens=20
+            messages=[{"role": "user", "content": f"Classify the user message as CHAT (greetings, small talk, asking what this AI can do, asking for a list of services/capabilities) or RAG (asking a legal/factual question about laws/documents). Reply with ONE word: CHAT or RAG.\nMessage: {query}"}],
+            temperature=0.0
         )
-        out = (res.choices[0].message.content or "").strip().upper()
-        if "CHAT" in out and "RAG" not in out:
+        if "CHAT" in out.upper() and "RAG" not in out.upper():
             is_chat = True
 
     if is_chat:
@@ -645,18 +654,21 @@ def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
         else:
             lang_inst = "Sadece akıcı, nazik ve samimi bir Türkçe ile yanıt ver. Asla Arapça veya başka bir dil kullanma."
 
-        chat_prompt = f"""تو دستیار هوشمند «سیستم RAG با خودداری دو مرحله‌ای» هستی.
+        chat_prompt = f"""تو دستیار هوشمند «سیستم RAG حقوقی با خودداری دو مرحله‌ای» هستی.
 {lang_inst}
-پاسخ کوتاه، گرم و مفید بده.
-اگر کاربر درباره خدماتت پرسید، توضیح بده که می‌توانی به سؤالات دقیق حقوقی و تخصصی بر اساس اسناد آموزش‌داده‌شده ({kb_files_desc}) پاسخ مستند بدهی و با سیستم دروغ‌سنجی دو مرحله‌ای از توهم جلوگیری می‌کنی.
+اگر کاربر پرسید در چه مواردی می‌توانی همکاری کنی یا چه خدماتی داری، به‌صورت منظم و شماره‌گذاری‌شده توضیح بده که:
+۱. پاسخ‌گویی دقیق به سؤالات حقوقی بر اساس منابع آموزش‌داده‌شده فعلی ({kb_files_desc})
+۲. جستجوی چندزبانه (می‌توانید به دری/فارسی بپرسید و سیستم از قوانین ترکی پاسخ مستند می‌دهد)
+۳. جلوگیری هوشمند از دروغ و توهم (اگر پاسخی در قوانین نباشد، به‌جای حدس زدن با مکانیزم دو مرحله‌ای اطلاع می‌دهد)
+۴. امکان آپلود قوانین جدید و دریافت گزارش آزمایش‌ها
 پیام کاربر: {query}"""
-        chat_res, active_model = call_chat_with_fallback(
+        chat_reply, active_model = call_chat_with_fallback(
             client,
             model_candidates,
             messages=[{"role": "user", "content": chat_prompt}],
             temperature=0.3
         )
-        return True, (chat_res.choices[0].message.content or "سلام! چطور می‌توانم کمکتان کنم؟").strip(), active_model
+        return True, (chat_reply or "سلام! چطور می‌توانم کمکتان کنم؟"), active_model
     return False, None, active_model
 
 def run_two_stage_pipeline(query):
@@ -686,29 +698,28 @@ def run_two_stage_pipeline(query):
                     "expanded_query": None
                 }
 
-        # اولویت دادن به مدلی که در مرحله قبل کار کرده است
         prioritized = [chosen_model] + [m for m in model_candidates if m != chosen_model]
 
         expanded_query, chosen_model = expand_and_translate_query(query, client, prioritized)
         prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
-        combined_search_query = f"{query} {expanded_query}"
 
-        candidates = retrieve_top_candidates(combined_search_query, st.session_state.chunks, top_k=5)
+        # جستجو هم با ترجمه ترکی و هم با سؤال اصلی در میان ۱۰ قطعه برتر
+        candidates = retrieve_top_candidates(f"{expanded_query} {query}", st.session_state.chunks, top_k=10)
         candidates_text = "\n\n".join([f"[Passage {i+1}]:\n{c}" for i, c in enumerate(candidates)])
 
-        rerank_prompt = f"""You are a Semantic Cross-Lingual Retrieval Evaluator.
-Evaluate whether any of the candidate Passages contains the semantic answer to the User Question, even if the user phrased the question differently or used dialectal synonyms (for example, Dari 'بیرق' = Turkish 'bayrak', 'رنگ' = 'al/beyaz', 'پایتخت' = 'başkent').
-Assign a relevance score between 0.0 and 1.0 (0.0 = completely unrelated topic; 0.85–1.0 = contains the factual answer regardless of wording differences).
+        rerank_prompt = f"""You are a Semantic Cross-Lingual Legal Retrieval Evaluator.
+Compare the User Question and its Turkish Legal Translation against the candidate Passages below.
+Select the passage that best answers the question and assign a relevance score from 0.0 to 1.0 (0.0 = unrelated; 0.85–1.0 = directly answers or defines the legal rule asked).
 
-Original User Question: {query}
-Semantic Equivalents: {expanded_query}
+Original Question: {query}
+Turkish Legal Query: {expanded_query}
 
 {candidates_text}
 
-Respond ONLY with valid JSON in this exact format:
+Respond ONLY with valid JSON:
 {{"best_passage_index": 1, "relevance_score": 0.90}}"""
 
-        rr_res, chosen_model = call_chat_with_fallback(
+        rr_raw, chosen_model = call_chat_with_fallback(
             client,
             prioritized,
             messages=[{"role": "user", "content": rerank_prompt}],
@@ -716,7 +727,6 @@ Respond ONLY with valid JSON in this exact format:
         )
         prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
 
-        rr_raw = rr_res.choices[0].message.content or ""
         score_match = re.search(r'"relevance_score"\s*:\s*([0-9.]+)', rr_raw)
         idx_match = re.search(r'"best_passage_index"\s*:\s*(\d+)', rr_raw)
 
@@ -749,17 +759,16 @@ Context:
 
 Question: {query}
 Answer:"""
-            chat_completion, chosen_model = call_chat_with_fallback(
+            draft_answer, chosen_model = call_chat_with_fallback(
                 client,
                 prioritized,
                 messages=[{"role": "user", "content": gen_prompt}],
                 temperature=0.0
             )
             prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
-            draft_answer = (chat_completion.choices[0].message.content or "").strip()
 
         ragas_prompt = f"""You are a Ragas Faithfulness Evaluator.
-Evaluate whether every factual claim in the Generated Answer is supported by the Given Context (accounting for accurate translation across Turkish, Dari/Persian, and English, e.g., 'al bayrak' = 'پرچم سرخ / قرمز').
+Evaluate whether every factual claim in the Generated Answer is supported by the Given Context (accounting for accurate translation between Turkish legal text and Dari/Persian).
 Any claim not supported by the Context must result in a low score (near 0.0).
 
 Given Context:
@@ -768,16 +777,15 @@ Given Context:
 Generated Answer:
 {draft_answer}
 
-Respond ONLY with valid JSON in this exact format:
+Respond ONLY with valid JSON:
 {{"faithfulness_score": 0.95, "verdict": "entailment"}}"""
 
-        f_res, chosen_model = call_chat_with_fallback(
+        f_raw, chosen_model = call_chat_with_fallback(
             client,
             prioritized,
             messages=[{"role": "user", "content": ragas_prompt}],
             temperature=0.0
         )
-        f_raw = f_res.choices[0].message.content or ""
         f_match = re.search(r'"faithfulness_score"\s*:\s*([0-9.]+)', f_raw)
         v_match = re.search(r'"verdict"\s*:\s*"([^"]+)"', f_raw)
 
