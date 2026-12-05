@@ -54,11 +54,14 @@ PREFERRED_VISION_MODELS = [
     "meta-llama/llama-4-scout-17b-16e-instruct",
     "meta-llama/llama-4-maverick-17b-128e-instruct",
     "llama-3.2-90b-vision-preview",
-    "llama-3.2-11b-vision-preview",
 ]
 
 EXCLUDED_MODEL_KEYWORDS = (
     "whisper", "guard", "tts", "orpheus", "playai", "compound", "safeguard", "embed"
+)
+
+WHISPER_HALLUCINATION_PHRASES = (
+    "altyazı", "m.k.", "تورکچه", "türkçe soru", "قوانین ترکیه، اجازه کاری"
 )
 
 def strip_thinking_tags(text):
@@ -146,7 +149,7 @@ TEXTS = {
         "chat_placeholder": "سؤال خود را بنویسید، فایل عکس/ویدیو بفرستید یا از دکمه صدا استفاده کنید...",
         "spinner_audio": "در حال تبدیل صدا به متن و ذخیره فایل صوتی...",
         "spinner_media": "در حال تحلیل تصویر / ویدیو و تشخیص مشکل و راه‌حل...",
-        "audio_error": "❌ خطا در تبدیل صدا به متن. مطمئن شوید صدای واضحی ضبط شده است.",
+        "audio_error": "❌ صدای واضحی دریافت نشد یا میکروفون خالی بود. لطفاً نزدیک‌تر به میکروفون صحبت کنید.",
         "audio_badge": "🎙️ سؤال صوتی ذخیره‌شده",
         "media_badge": "🖼️ تحلیل هوشمند تصویر / ویدیو (تشخیص مشکل و راه‌حل)",
         "spinner_process": "در حال ترجمه حقوقی، بازیابی اسناد و بررسی دو دروازه...",
@@ -166,11 +169,11 @@ TEXTS = {
         "sim_hallucination": "🧪 شبیه‌سازی توهم (تست دروازه ۲)",
         "sim_help": "تولید عمدی پاسخ خلاف متن برای تست دروازه دوم",
         "fake_hallucination": "بر اساس قوانین موجود، پایتخت ترکیه شهر استانبول است و زبان رسمی آن انگلیسی تعیین شده است.",
-        "sys_prompt": "تو یک دستیار حقوقی دقیق هستی که فقط و فقط بر اساس متن (Context) داده شده، پاسخ را در قالب جملات کامل، روشن و مستند (با ذکر شماره ماده در صورت وجود) به زبان فارسی دری روان می‌نویسی. هیچ اطلاعاتی خارج از متن اضافه نکن.",
+        "sys_prompt": "تو یک دستیار حقوقی دقیق هستی که فقط و فقط بر اساس متن (Context) داده شده، پاسخ را در قالب جملات کامل، روشن و مستند (با ذکر شماره ماده در صورت وجود) به زبان فارسی دری روان می‌نویسی. اگر سؤال به زبان ترکی پرسیده شده بود هم پاسخ را به زبان سؤال (یا زبان رابط کاربری) دقیق و مستند بنویس. هیچ اطلاعاتی خارج از متن اضافه نکن.",
         "defense_stats_title": "📈 آمار کل برای ارائه دفاع",
         "defense_books_title": "📚 تاریخچه کتاب‌های آموزش‌داده‌شده",
         "defense_notes_title": "🛠️ ثبت مراحل حل مشکل (برای دفاع)",
-        "defense_note_placeholder": "مثلاً: پشتیبانی هم‌زمان از تشخیص صوتی دری و ترکی...",
+        "defense_note_placeholder": "مثلاً: حذف توهم Whisper و بهبود تشخیص صوتی ترکی و دری...",
         "defense_add_note_btn": "➕ ثبت این دستاورد در تاریخچه"
     },
     "Türkçe": {
@@ -219,7 +222,7 @@ TEXTS = {
         "chat_placeholder": "Sorunuzu yazın, fotoğraf/video ekleyin veya mikrofona basın...",
         "spinner_audio": "Ses metne dönüştürülüyor ve arşivleniyor...",
         "spinner_media": "Görsel / video analiz ediliyor, sorun ve çözüm belirleniyor...",
-        "audio_error": "❌ Ses metne dönüştürülemedi.",
+        "audio_error": "❌ Net bir ses algılanamadı. Lütfen mikrofona daha yakın konuşun.",
         "audio_badge": "🎙️ Kaydedilmiş Sesli Soru",
         "media_badge": "🖼️ Akıllı Görsel / Video Analizi (Sorun ve Çözüm)",
         "spinner_process": "Sorgu çevriliyor, belgeler taranıyor ve kapılar denetleniyor...",
@@ -243,7 +246,7 @@ TEXTS = {
         "defense_stats_title": "📈 Savunma Sunumu Özet İstatistikleri",
         "defense_books_title": "📚 Eğitilen Kitap / Kanun Geçmişi",
         "defense_notes_title": "🛠️ Çözülen Sorunlar ve Geliştirme Adımları",
-        "defense_note_placeholder": "Örn: Hem Türkçe hem Darice ses algılama eklendi...",
+        "defense_note_placeholder": "Örn: Whisper halüsinasyonu giderildi, Türkçe ve Darice ses algılama iyileştirildi...",
         "defense_add_note_btn": "➕ Geliştirme Adımını Kaydet"
     }
 }
@@ -310,8 +313,8 @@ def load_defense_history():
                 "note": "مشکل ۳: عدم درک کلمات هم‌معنی (مثل «بیرق» به جای «bayrak») با افزودن ماژول ترجمه حقوقی چندزبانه حل شد."
             },
             {
-                "timestamp": "2026-12-05 19:15",
-                "note": "قابلیت ۴: تشخیص هوشمند صوت دو زبانه (دری/فارسی و ترکی هم‌زمان) همراه با تحلیل تصویر و ویدیو."
+                "timestamp": "2026-12-05 19:20",
+                "note": "مشکل ۴: حذف پرامپت توهم‌زای Whisper و بهبود تشخیص صوتی دو زبانه (ترکی و دری) با حفظ وضعیت انتخاب کاربر."
             }
         ]
     }
@@ -683,11 +686,20 @@ if st.session_state.get("just_trained"):
 
 st.divider()
 
-# --- توابع صدا (دری + ترکی هم‌زمان)، تصویر و ویدیو ---
+# --- توابع صدا (بدون پرامپت توهم‌زا + تشخیص هوشمند ترکی و دری) ---
+def is_valid_transcript(text):
+    if not text or len(text.strip()) < 2:
+        return False
+    low = text.strip().lower()
+    if any(bad in low for bad in WHISPER_HALLUCINATION_PHRASES):
+        return False
+    return True
+
 def transcribe_audio_bytes(audio_bytes, filename_ext="wav", voice_mode="auto"):
     active_key = get_active_api_key()
-    if not active_key:
+    if not active_key or not audio_bytes or len(audio_bytes) < 500:
         return None, None
+
     ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     short_uid = str(uuid.uuid4())[:6]
     audio_filename = f"voice_{ts_tag}_{short_uid}.{filename_ext}"
@@ -697,32 +709,74 @@ def transcribe_audio_bytes(audio_bytes, filename_ext="wav", voice_mode="auto"):
 
     client = Groq(api_key=active_key)
 
-    # تنظیم هوشمند زبان گفتار (دری، ترکی، یا تشخیص خودکار بین این دو)
-    api_kwargs = {
-        "file": (audio_filename, audio_bytes),
-        "model": "whisper-large-v3",
-        "temperature": 0.0,
-        "response_format": "text"
-    }
-    if voice_mode == "fa":
-        api_kwargs["language"] = "fa"
-        api_kwargs["prompt"] = "سؤال حقوقی به زبان فارسی دری درباره قوانین ترکیه، اجازه کاری، اقامت دانشجویی و قانون اساسی."
-    elif voice_mode == "tr":
-        api_kwargs["language"] = "tr"
-        api_kwargs["prompt"] = "Türkiye kanunları, çalışma izni, öğrenci ikameti, medeni kanun, ceza kanunu ve anayasa hakkında Türkçe soru."
-    else:
-        # حالت خودکار دو زبانه: راهنمای دو زبانه دری و ترکی می‌دهیم تا نه به ایسلندی برود و نه به یک زبان قفل شود
-        api_kwargs["prompt"] = "Merhaba, Türkiye kanunları, çalışma izni, öğrenci ikameti. سلام، قوانین ترکیه، اجازه کاری، اقامت دانشجویی، قانون اساسی."
+    try:
+        if voice_mode == "fa":
+            res = client.audio.transcriptions.create(
+                file=(audio_filename, audio_bytes),
+                model="whisper-large-v3",
+                language="fa",
+                temperature=0.0,
+                response_format="text"
+            )
+            txt = str(res).strip()
+            return (txt if is_valid_transcript(txt) else None), audio_path
 
-    for wm in ["whisper-large-v3", "whisper-large-v3-turbo"]:
-        try:
-            api_kwargs["model"] = wm
-            transcription = client.audio.transcriptions.create(**api_kwargs)
-            text_out = str(transcription).strip()
-            if text_out:
-                return text_out, audio_path
-        except Exception:
-            continue
+        elif voice_mode == "tr":
+            res = client.audio.transcriptions.create(
+                file=(audio_filename, audio_bytes),
+                model="whisper-large-v3",
+                language="tr",
+                temperature=0.0,
+                response_format="text"
+            )
+            txt = str(res).strip()
+            return (txt if is_valid_transcript(txt) else None), audio_path
+
+        else:
+            # حالت خودکار: بدون prompt توهم‌زا اجرا می‌کنیم تا خود مدل زبان گفتار را تشخیص دهد
+            res_auto = client.audio.transcriptions.create(
+                file=(audio_filename, audio_bytes),
+                model="whisper-large-v3",
+                temperature=0.0,
+                response_format="verbose_json"
+            )
+            detected_lang = str(getattr(res_auto, "language", "") or "").lower()
+            txt_auto = str(getattr(res_auto, "text", "") or "").strip()
+
+            # اگر زبان تشخیص‌داده‌شده ترکی یا فارسی بود و متن معتبر بود، برمی‌گردانیم
+            if detected_lang in ("turkish", "tr", "persian", "fa", "farsi", "dari") and is_valid_transcript(txt_auto):
+                return txt_auto, audio_path
+
+            # اگر Whisper به اشتباه زبان دیگری (مثلاً ایسلندی/ویلزی) حدس زد، دوباره با زبان فارسی و ترکی بررسی می‌کنیم
+            res_tr = client.audio.transcriptions.create(
+                file=(audio_filename, audio_bytes),
+                model="whisper-large-v3",
+                language="tr",
+                temperature=0.0,
+                response_format="text"
+            )
+            txt_tr = str(res_tr).strip()
+
+            res_fa = client.audio.transcriptions.create(
+                file=(audio_filename, audio_bytes),
+                model="whisper-large-v3",
+                language="fa",
+                temperature=0.0,
+                response_format="text"
+            )
+            txt_fa = str(res_fa).strip()
+
+            # اگر متن فارسی شامل حروف فارسی باشد و معتبر باشد
+            if is_valid_transcript(txt_fa) and re.search(r'[\u0600-\u06FF]', txt_fa):
+                return txt_fa, audio_path
+            if is_valid_transcript(txt_tr):
+                return txt_tr, audio_path
+            if is_valid_transcript(txt_auto):
+                return txt_auto, audio_path
+
+    except Exception:
+        pass
+
     return None, audio_path
 
 def extract_video_keyframes_base64(video_path, max_frames=4):
@@ -805,10 +859,12 @@ def analyze_image_or_video(file_obj, user_prompt_text=""):
             tr = client.audio.transcriptions.create(
                 file=(saved_name, file_bytes),
                 model="whisper-large-v3",
-                prompt="Merhaba, سلام",
+                temperature=0.0,
                 response_format="text"
             )
-            video_transcript = str(tr).strip()
+            txt_v = str(tr).strip()
+            if is_valid_transcript(txt_v):
+                video_transcript = txt_v
         except Exception:
             pass
         if video_transcript:
@@ -957,12 +1013,12 @@ def call_chat_with_fallback(client, model_candidates, messages, temperature=0.0)
 
 def expand_and_translate_query(query, client, model_candidates):
     expand_prompt = f"""You are an expert Turkish-Dari/Persian Legal Translator and Search Query Generator.
-Translate the user's question into formal Turkish legal terminology so it matches Turkish laws (such as Türk Medeni Kanunu, Türk Ceza Kanunu, İş Kanunu, Yabancılar ve Uluslararası Koruma Kanunu, Anayasa).
+Translate or expand the user's question into formal Turkish legal terminology so it matches Turkish laws (such as Türk Medeni Kanunu, Türk Ceza Kanunu, İş Kanunu, Yabancılar ve Uluslararası Koruma Kanunu, Anayasa).
 
 Examples:
 - "در مورد اجازه کاری محصلان دوره ماستری در ترکیه چه قانونی است" -> "Türkiye'de yüksek lisans öğrencilerinin çalışma izni hakkı, yabancı öğrenci çalışma izni şartları, Madde 41"
 - "رنگ بیرق ترکیه چگونه است" -> "Türkiye bayrağının rengi ve şekli nasıldır, beyaz ay yıldızlı al bayrak, Madde 3"
-- "اجازه کاری چیست" -> "Çalışma izni nedir, yabancıların çalışma izni tanımı ve şartları"
+- "Yüksek lisans öğrencilerinin çalışma izni şartları nelerdir?" -> "Yüksek lisans öğrencilerinin çalışma izni hakkı, yabancı öğrenci çalışma izni şartları, Madde 41"
 
 User Question: {query}
 
@@ -1246,17 +1302,23 @@ def render_clean_turn(entry):
 for past_entry in active_session["messages"]:
     render_clean_turn(past_entry)
 
-# --- انتخاب زبان صدا دقیقاً بالای نوار چت (خودکار دری+ترکی / دری / ترکی) ---
+# --- انتخاب زبان صدا با کلید ثابت در session_state تا با ضبط صدا ری‌ست نشود ---
+if "voice_lang_idx" not in st.session_state:
+    st.session_state.voice_lang_idx = 0
+
 voice_choice = st.radio(
     T["voice_lang_label"],
     options=T["voice_lang_opts"],
-    index=0,
+    index=st.session_state.voice_lang_idx,
+    key="voice_lang_radio",
     horizontal=True
 )
-if "Türkçe" in voice_choice and "دری" not in voice_choice and "Darice" not in voice_choice:
-    active_voice_mode = "tr"
-elif ("دری" in voice_choice or "Darice" in voice_choice) and "خودکار" not in voice_choice and "Otomatik" not in voice_choice:
-    active_voice_mode = "fa"
+st.session_state.voice_lang_idx = T["voice_lang_opts"].index(voice_choice)
+
+if st.session_state.voice_lang_idx == 1:
+    active_voice_mode = "tr" if selected_lang == "Türkçe" else "fa"
+elif st.session_state.voice_lang_idx == 2:
+    active_voice_mode = "fa" if selected_lang == "Türkçe" else "tr"
 else:
     active_voice_mode = "auto"
 
