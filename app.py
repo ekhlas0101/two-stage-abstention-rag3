@@ -22,6 +22,9 @@ if os.path.exists(KB_DIR) and not os.path.isdir(KB_DIR):
     os.remove(KB_DIR)
 os.makedirs(KB_DIR, exist_ok=True)
 
+AUDIO_DIR = os.path.join(KB_DIR, "audio_queries")
+os.makedirs(AUDIO_DIR, exist_ok=True)
+
 CHUNKS_FILE = os.path.join(KB_DIR, "chunks.json")
 META_FILE = os.path.join(KB_DIR, "metadata.json")
 SESSIONS_FILE = os.path.join(KB_DIR, "sessions.json")
@@ -122,7 +125,11 @@ TEXTS = {
         "active_kb": "🧠 کتاب‌های فعال:",
         "chunks_unit": "قطعه",
         "active_session_badge": "📁 دسته:",
-        "chat_placeholder": "سؤال حقوقی خود را به دری یا ترکی بپرسید...",
+        "chat_placeholder": "سؤال حقوقی خود را بنویسید یا از دکمه میکروفون زیر استفاده کنید...",
+        "audio_label": "🎙️ پرسش صوتی (ضبط صدا به دری یا ترکی — فایل صدا ذخیره می‌شود):",
+        "spinner_audio": "در حال تبدیل صدا به متن و ذخیره فایل صوتی...",
+        "audio_error": "❌ خطا در تبدیل صدا به متن. مطمئن شوید صدای واضحی ضبط شده است.",
+        "audio_badge": "🎙️ سؤال صوتی ذخیره‌شده",
         "spinner_process": "در حال ترجمه حقوقی، بازیابی اسناد و بررسی دو دروازه...",
         "verified_badge": "✅ پاسخ تأیید شده (مطابق با منبع)",
         "conversational_badge": "💬 دستیار هوشمند (راهنما)",
@@ -144,7 +151,7 @@ TEXTS = {
         "defense_stats_title": "📈 آمار کل برای ارائه دفاع",
         "defense_books_title": "📚 تاریخچه کتاب‌های آموزش‌داده‌شده",
         "defense_notes_title": "🛠️ ثبت مراحل حل مشکل (برای دفاع)",
-        "defense_note_placeholder": "مثلاً: افزودن ماژول ترجمه حقوقی برای درک کلمات هم‌معنی دری و ترکی...",
+        "defense_note_placeholder": "مثلاً: افزودن ماژول پرسش صوتی و ذخیره خودکار صداها...",
         "defense_add_note_btn": "➕ ثبت این دستاورد در تاریخچه"
     },
     "Türkçe": {
@@ -188,7 +195,11 @@ TEXTS = {
         "active_kb": "🧠 Aktif Kaynaklar:",
         "chunks_unit": "parça",
         "active_session_badge": "📁 Kategori:",
-        "chat_placeholder": "Hukuki sorunuzu Türkçe veya Darice yazın...",
+        "chat_placeholder": "Hukuki sorunuzu yazın veya aşağıdaki mikrofondan sesli sorun...",
+        "audio_label": "🎙️ Sesli Soru Sor (Türkçe veya Darice kaydedilir ve arşivlenir):",
+        "spinner_audio": "Ses metne dönüştürülüyor ve arşivleniyor...",
+        "audio_error": "❌ Ses metne dönüştürülemedi. Lütfen net bir ses kaydı deneyin.",
+        "audio_badge": "🎙️ Kaydedilmiş Sesli Soru",
         "spinner_process": "Sorgu çevriliyor, belgeler taranıyor ve kapılar denetleniyor...",
         "verified_badge": "✅ Doğrulanmış Yanıt (Verified)",
         "conversational_badge": "💬 Akıllı Asistan (Rehber)",
@@ -210,7 +221,7 @@ TEXTS = {
         "defense_stats_title": "📈 Savunma Sunumu Özet İstatistikleri",
         "defense_books_title": "📚 Eğitilen Kitap / Kanun Geçmişi",
         "defense_notes_title": "🛠️ Çözülen Sorunlar ve Geliştirme Adımları",
-        "defense_note_placeholder": "Örn: Eş anlamlı sorgular için çok dilli sorgu genişletme eklendi...",
+        "defense_note_placeholder": "Örn: Sesli soru girişi ve otomatik ses arşivleme eklendi...",
         "defense_add_note_btn": "➕ Geliştirme Adımını Kaydet"
     }
 }
@@ -245,7 +256,7 @@ st.markdown(f"""
 
 st.title(T["title"])
 
-# --- مدیریت دفترچه وقایع دفاع (Defense & Training History) ---
+# --- مدیریت دفترچه وقایع دفاع ---
 def load_defense_history():
     if os.path.exists(DEFENSE_LOG_FILE):
         try:
@@ -275,6 +286,10 @@ def load_defense_history():
             {
                 "timestamp": "2026-12-05 15:30",
                 "note": "مشکل ۳: عدم درک کلمات هم‌معنی (مثل «بیرق» به جای «bayrak») با افزودن ماژول ترجمه حقوقی چندزبانه (Query Expansion) حل شد."
+            },
+            {
+                "timestamp": "2026-12-05 18:45",
+                "note": "قابلیت ۴: افزودن ورودی صوتی (Whisper Speech-to-Text) و ذخیره‌سازی خودکار فایل صوتی سؤالات برای ارائه دفاع."
             }
         ]
     }
@@ -335,17 +350,21 @@ def generate_all_sessions_csv(sessions_dict):
     output.write('\ufeff')
     writer = csv.writer(output)
     writer.writerow([
-        "Kategori", "Oturum", "Zaman", "Soru", "Genisletilmis_Sorgu", "Karar",
+        "Kategori", "Oturum", "Zaman", "Giris_Turu", "Ses_Dosyasi", "Soru", "Genisletilmis_Sorgu", "Karar",
         "1_Kapi_Skoru", "Tau_Ret", "2_Kapi_Skoru", "Tau_Gen",
         "Dogrulayici", "LLM_Modeli", "Ham_Yanit", "Getirilen_Belge"
     ])
     for sess in sessions_dict.values():
         for item in sess.get("messages", []):
             res = item["result"]
+            audio_p = item.get("audio_path", "")
+            in_type = "Sesli (Audio)" if audio_p else "Metin (Text)"
             writer.writerow([
                 sess.get("category", ""),
                 sess.get("title", ""),
                 item.get("timestamp", ""),
+                in_type,
+                audio_p,
                 item.get("query", ""),
                 res.get("expanded_query", ""),
                 res.get("decision", ""),
@@ -441,11 +460,10 @@ if "kb_initialized" not in st.session_state:
         st.session_state.kb_meta = None
     st.session_state.kb_initialized = True
 
-# --- طراحی مدرن و تب‌بندی‌شده نوار کناری (Sidebar) ---
+# --- نوار کناری مدرن و تب‌بندی‌شده ---
 with st.sidebar:
     tab_chats, tab_train, tab_defense = st.tabs([T["tab_chats"], T["tab_train"], T["tab_defense"]])
 
-    # تب ۱: گفتگوها و دسته‌بندی‌ها
     with tab_chats:
         categories = st.session_state.sessions_data["categories"]
         current_sess = st.session_state.sessions_data["sessions"][st.session_state.active_session_id]
@@ -490,7 +508,6 @@ with st.sidebar:
                     st.session_state.active_session_id = list(st.session_state.sessions_data["sessions"].keys())[-1]
                     st.rerun()
 
-    # تب ۲: آموزش مدل و آپلود فایل‌های حقوقی
     with tab_train:
         uploaded_file = st.file_uploader(T["upload_label"], type=["pdf", "txt"])
         if uploaded_file is not None:
@@ -513,7 +530,6 @@ with st.sidebar:
                     st.session_state.chunks = final_chunks
                     st.session_state.kb_meta = meta
 
-                    # ثبت خودکار این کتاب در تاریخچه دفاع پروژه
                     st.session_state.defense_history["training_events"].append({
                         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
                         "file_name": uploaded_file.name,
@@ -534,26 +550,25 @@ with st.sidebar:
             st.divider()
             if st.button(T["reset_kb_btn"], use_container_width=True):
                 for fname in os.listdir(KB_DIR):
-                    if fname not in ("sessions.json", "defense_history.json"):
+                    if fname not in ("sessions.json", "defense_history.json", "audio_queries"):
                         os.remove(os.path.join(KB_DIR, fname))
                 del st.session_state["kb_initialized"]
                 st.rerun()
 
-    # تب ۳: گزارش دفاع، تنظیمات آستانه‌ها و خروجی اکسل
     with tab_defense:
         st.markdown(f"**{T['defense_stats_title']}**")
         total_q = sum(len(s["messages"]) for s in st.session_state.sessions_data["sessions"].values())
+        audio_q_count = sum(
+            1 for s in st.session_state.sessions_data["sessions"].values()
+            for m in s["messages"] if m.get("audio_path")
+        )
         verified_q = sum(
             1 for s in st.session_state.sessions_data["sessions"].values()
             for m in s["messages"] if m["result"].get("decision") == "VERIFIED_ANSWER"
         )
-        abstained_q = sum(
-            1 for s in st.session_state.sessions_data["sessions"].values()
-            for m in s["messages"] if "ABSTAINED" in str(m["result"].get("decision", ""))
-        )
         m1, m2 = st.columns(2)
-        m1.metric("کل تست‌ها", total_q)
-        m2.metric("تأیید / خودداری", f"{verified_q} / {abstained_q}")
+        m1.metric("کل تست‌ها (صوتی)", f"{total_q} ({audio_q_count})")
+        m2.metric("تأییدشده", verified_q)
 
         st.divider()
         tau_ret = st.slider(T["tau_ret_label"], 0.0, 1.0, 0.42, 0.03, help=T["tau_ret_help"])
@@ -639,6 +654,38 @@ if st.session_state.get("just_trained"):
     st.session_state.just_trained = False
 
 st.divider()
+
+def transcribe_and_save_audio(audio_file_obj):
+    """ذخیره فایل صوتی روی دیسک برای روز دفاع و تبدیل آن به متن با Groq Whisper"""
+    active_key = get_active_api_key()
+    if not active_key:
+        return None, None
+
+    ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    short_uid = str(uuid.uuid4())[:6]
+    audio_filename = f"voice_{ts_tag}_{short_uid}.wav"
+    audio_path = os.path.join(AUDIO_DIR, audio_filename)
+
+    audio_bytes = audio_file_obj.getvalue()
+    with open(audio_path, "wb") as f:
+        f.write(audio_bytes)
+
+    client = Groq(api_key=active_key)
+    whisper_models = ["whisper-large-v3-turbo", "whisper-large-v3"]
+    for wm in whisper_models:
+        try:
+            with open(audio_path, "rb") as af:
+                transcription = client.audio.transcriptions.create(
+                    file=(audio_filename, af.read()),
+                    model=wm,
+                    response_format="text"
+                )
+            text_out = str(transcription).strip()
+            if text_out:
+                return text_out, audio_path
+        except Exception:
+            continue
+    return None, audio_path
 
 def tokenize_text(text):
     text = text.lower()
@@ -787,7 +834,7 @@ def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
 {lang_inst}
 اگر کاربر پرسید در چه مواردی می‌توانی همکاری کنی یا چه خدماتی داری، به‌صورت منظم و شماره‌گذاری‌شده توضیح بده که:
 ۱. پاسخ‌گویی دقیق به سؤالات حقوقی بر اساس منابع آموزش‌داده‌شده فعلی ({kb_files_desc})
-۲. جستجوی چندزبانه (می‌توانید به دری/فارسی بپرسید و سیستم از قوانین ترکی پاسخ مستند می‌دهد)
+۲. پشتیبانی از پرسش متنی و صوتی (ضبط صدا به دری/فارسی یا ترکی و ذخیره در آرشیو دفاع)
 ۳. جلوگیری هوشمند از دروغ و توهم (اگر پاسخی در قوانین نباشد، به‌جای حدس زدن با مکانیزم دو مرحله‌ای اطلاع می‌دهد)
 ۴. ثبت کامل تاریخچه آموزش و آزمایش‌ها برای ارائه و دفاع آکادمیک
 پیام کاربر: {query}"""
@@ -963,8 +1010,12 @@ def render_clean_turn(entry):
     t_ret_used = entry.get("tau_ret", tau_ret)
     t_gen_used = entry.get("tau_gen", tau_gen)
     ts = entry.get("timestamp", "")
+    audio_path = entry.get("audio_path")
 
     with st.chat_message("user"):
+        if audio_path and os.path.exists(audio_path):
+            st.caption(T["audio_badge"])
+            st.audio(audio_path)
         st.write(entry["query"])
         if ts:
             st.caption(f"🕒 {ts}")
@@ -1003,18 +1054,42 @@ def render_clean_turn(entry):
 for past_entry in active_session["messages"]:
     render_clean_turn(past_entry)
 
-query = st.chat_input(T["chat_placeholder"])
+# --- بخش ورودی صوتی و متنی ---
+if "last_processed_audio_hash" not in st.session_state:
+    st.session_state.last_processed_audio_hash = None
 
-if query:
+audio_val = st.audio_input(T["audio_label"])
+text_query = st.chat_input(T["chat_placeholder"])
+
+final_query_to_run = None
+saved_audio_file_path = None
+
+if audio_val is not None:
+    audio_hash = hash(audio_val.getvalue())
+    if audio_hash != st.session_state.last_processed_audio_hash:
+        st.session_state.last_processed_audio_hash = audio_hash
+        with st.spinner(T["spinner_audio"]):
+            transcribed_text, saved_audio_file_path = transcribe_and_save_audio(audio_val)
+        if transcribed_text:
+            final_query_to_run = transcribed_text
+        else:
+            st.error(T["audio_error"])
+
+if text_query:
+    final_query_to_run = text_query
+
+if final_query_to_run:
     with st.spinner(T["spinner_process"]):
-        result = run_two_stage_pipeline(query)
+        result = run_two_stage_pipeline(final_query_to_run)
 
     if len(active_session["messages"]) == 0:
-        active_session["title"] = query[:32] + ("..." if len(query) > 32 else "")
+        prefix_icon = "🎙️ " if saved_audio_file_path else ""
+        active_session["title"] = prefix_icon + final_query_to_run[:28] + ("..." if len(final_query_to_run) > 28 else "")
 
     new_entry = {
         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "query": query,
+        "query": final_query_to_run,
+        "audio_path": saved_audio_file_path,
         "tau_ret": tau_ret,
         "tau_gen": tau_gen,
         "result": result
