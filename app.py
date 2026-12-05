@@ -6,7 +6,6 @@ import uuid
 import json
 import math
 import base64
-import tempfile
 from collections import Counter
 from datetime import datetime
 import streamlit as st
@@ -169,7 +168,7 @@ TEXTS = {
         "defense_stats_title": "📈 آمار کل برای ارائه دفاع",
         "defense_books_title": "📚 تاریخچه کتاب‌های آموزش‌داده‌شده",
         "defense_notes_title": "🛠️ ثبت مراحل حل مشکل (برای دفاع)",
-        "defense_note_placeholder": "مثلاً: افزودن تحلیل چندوجهی تصویر و ویدیو به سیستم...",
+        "defense_note_placeholder": "مثلاً: بهبود تشخیص گفتار دری با تنظیم language='fa' در Whisper...",
         "defense_add_note_btn": "➕ ثبت این دستاورد در تاریخچه"
     },
     "Türkçe": {
@@ -240,7 +239,7 @@ TEXTS = {
         "defense_stats_title": "📈 Savunma Sunumu Özet İstatistikleri",
         "defense_books_title": "📚 Eğitilen Kitap / Kanun Geçmişi",
         "defense_notes_title": "🛠️ Çözülen Sorunlar ve Geliştirme Adımları",
-        "defense_note_placeholder": "Örn: Görsel ve video analiz modülü eklendi...",
+        "defense_note_placeholder": "Örn: Ses tanıma dili açıkça belirlenerek doğruluk artırıldı...",
         "defense_add_note_btn": "➕ Geliştirme Adımını Kaydet"
     }
 }
@@ -309,6 +308,10 @@ def load_defense_history():
             {
                 "timestamp": "2026-12-05 18:55",
                 "note": "قابلیت ۴: یکپارچه‌سازی نوار ورودی پایین صفحه با پشتیبانی هم‌زمان از صدا، تصویر و ویدیو برای تشخیص مشکل و راه‌حل."
+            },
+            {
+                "timestamp": "2026-12-05 19:05",
+                "note": "مشکل ۵: رفع خطای تشخیص زبان صوتی دری (تبدیل اشتباه به ایسلندی) با قفل کردن پارامتر زبان Whisper و افزودن پرامپت راهنما."
             }
         ]
     }
@@ -692,12 +695,22 @@ def transcribe_audio_bytes(audio_bytes, filename_ext="wav"):
     with open(audio_path, "wb") as f:
         f.write(audio_bytes)
 
+    lang_code = "fa" if selected_lang == "دری (فارسی)" else "tr"
+    whisper_hint = (
+        "سؤال حقوقی به زبان فارسی دری درباره قوانین ترکیه، اجازه کاری، اقامت دانشجویی و قانون اساسی."
+        if lang_code == "fa"
+        else "Türkiye kanunları, çalışma izni, öğrenci ikameti ve anayasa hakkında Türkçe hukuki soru."
+    )
+
     client = Groq(api_key=active_key)
-    for wm in ["whisper-large-v3-turbo", "whisper-large-v3"]:
+    for wm in ["whisper-large-v3", "whisper-large-v3-turbo"]:
         try:
             transcription = client.audio.transcriptions.create(
                 file=(audio_filename, audio_bytes),
                 model=wm,
+                language=lang_code,
+                prompt=whisper_hint,
+                temperature=0.0,
                 response_format="text"
             )
             text_out = str(transcription).strip()
@@ -782,12 +795,13 @@ def analyze_image_or_video(file_obj, user_prompt_text=""):
 
     if is_video:
         frames_b64 = extract_video_keyframes_base64(saved_path, max_frames=4)
-        # تلاش برای استخراج متن صدای داخل ویدیو
         video_transcript = ""
+        lang_code = "fa" if selected_lang == "دری (فارسی)" else "tr"
         try:
             tr = client.audio.transcriptions.create(
                 file=(saved_name, file_bytes),
-                model="whisper-large-v3-turbo",
+                model="whisper-large-v3",
+                language=lang_code,
                 response_format="text"
             )
             video_transcript = str(tr).strip()
@@ -1229,9 +1243,6 @@ for past_entry in active_session["messages"]:
     render_clean_turn(past_entry)
 
 # --- نوار ورودی یکپارچه پایین صفحه (متن + میکروفون + عکس و ویدیو در یک ردیف) ---
-if "last_processed_audio_hash" not in st.session_state:
-    st.session_state.last_processed_audio_hash = None
-
 chat_submission = st.chat_input(
     T["chat_placeholder"],
     accept_file="multiple",
@@ -1257,7 +1268,6 @@ if chat_submission:
     result = None
     display_query = user_text
 
-    # ۱. اگر صدا مستقیماً از دکمه میکروفون کنار Enter ضبط شده باشد
     if attached_audio is not None:
         with st.spinner(T["spinner_audio"]):
             transcribed, saved_audio_path = transcribe_audio_bytes(attached_audio.getvalue(), "wav")
@@ -1268,7 +1278,6 @@ if chat_submission:
         else:
             st.error(T["audio_error"])
 
-    # ۲. اگر عکس یا ویدیو از آیکون ضمیمه کنار Enter ارسال شده باشد
     elif attached_files:
         first_file = attached_files[0]
         fname_lower = first_file.name.lower()
@@ -1286,7 +1295,6 @@ if chat_submission:
             with st.spinner(T["spinner_media"]):
                 result, saved_media_path, saved_media_kind = analyze_image_or_video(first_file, user_text)
 
-    # ۳. اگر فقط متن نوشته شده باشد
     elif user_text:
         with st.spinner(T["spinner_process"]):
             result = run_two_stage_pipeline(user_text)
