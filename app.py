@@ -25,6 +25,7 @@ os.makedirs(KB_DIR, exist_ok=True)
 CHUNKS_FILE = os.path.join(KB_DIR, "chunks.json")
 META_FILE = os.path.join(KB_DIR, "metadata.json")
 SESSIONS_FILE = os.path.join(KB_DIR, "sessions.json")
+DEFENSE_LOG_FILE = os.path.join(KB_DIR, "defense_history.json")
 
 DEFAULT_EMBEDDED_KEY = ""
 PREFERRED_MODELS = [
@@ -69,6 +70,7 @@ LANG_OPTIONS = {
 }
 
 with st.sidebar:
+    st.markdown("### 🛡️ Two-Stage RAG")
     selected_flag_label = st.selectbox(
         "🌐",
         options=list(LANG_OPTIONS.keys()),
@@ -83,121 +85,133 @@ TEXTS = {
         "dir": "rtl",
         "align": "right",
         "title": "🛡️ سیستم هوشمند RAG با خودداری دو مرحله‌ای",
-        "box_train_title": "📂 آموزش مدل و آپلود فایل",
-        "box_settings_title": "🎚️ درجه دروغ‌سنجی و آستانه‌ها",
-        "cat_header": "🗂️ دسته‌بندی چت‌ها",
+        "tab_chats": "💬 گفتگوها",
+        "tab_train": "📚 آموزش",
+        "tab_defense": "📊 دفاع و تنظیمات",
         "new_chat_btn": "➕ گفتگوی جدید",
-        "select_cat_label": "انتخاب دسته‌بندی:",
+        "select_cat_label": "دسته‌بندی آزمایش:",
         "new_cat_option": "✨ + ایجاد دسته‌بندی جدید...",
         "new_cat_input": "نام دسته‌بندی جدید:",
-        "create_cat_btn": "ایجاد دسته",
-        "sessions_in_cat": "گفتگوهای این دسته‌بندی:",
-        "delete_chat_btn": "🗑️ حذف چت فعلی",
-        "download_csv_btn": "📥 دانلود گزارش اکسل (CSV)",
-        "default_cats": ["قانون اساسی (تست‌های اصلی)", "تست‌های خودداری و توهم", "گزارش نهایی استاد"],
+        "create_cat_btn": "ایجاد",
+        "sessions_in_cat": "تاریخچه گفتگوهای این دسته:",
+        "delete_chat_btn": "🗑️ حذف گفتگوی فعلی",
+        "download_csv_btn": "📥 دانلود اکسل کامل آزمایش‌ها (CSV)",
+        "download_defense_btn": "📑 دانلود گزارش دفاع پروژه (JSON)",
+        "default_cats": ["قانون اساسی (تست‌های اصلی)", "تست‌های خودداری و توهم", "ارائه و دفاع نهایی استاد"],
         "untitled_chat": "گفتگوی جدید",
-        "api_status_ok": "🔑 اتصال موتور هوشمند (API): فعال",
-        "api_status_missing": "⚠️ کلید API تنظیم نشده است",
-        "add_api_btn": "➕ تغییر یا ثبت کلید API جدید",
-        "new_api_input": "کلید جدید Groq API را اینجا Paste کنید:",
-        "save_api_btn": "ذخیره دائمی کلید",
-        "api_saved_msg": "✅ کلید جدید با موفقیت ذخیره شد!",
+        "api_status_ok": "🔑 API فعال است",
+        "api_status_missing": "⚠️ کلید API تنظیم نشده",
+        "add_api_btn": "🔑 تنظیم کلید Groq API",
+        "new_api_input": "کلید جدید را وارد کنید:",
+        "save_api_btn": "ذخیره کلید",
+        "api_saved_msg": "✅ کلید ذخیره شد!",
         "api_invalid_msg": "❌ کلید نامعتبر است.",
-        "tau_ret_label": "درجه حساسیت جستجو (τ_ret)",
-        "tau_ret_help": "اگر امتیاز ارتباط سند پیدا شده زیر این عدد باشد، سیستم در مرحله اول متوقف می‌شود.",
-        "tau_gen_label": "درجه دروغ‌سنجی Ragas (τ_gen)",
-        "tau_gen_help": "هرچه این عدد بالاتر باشد، سیستم سخت‌گیرانه‌تر دروغ و توهم را مسدود می‌کند.",
-        "upload_label": "فایل PDF یا TXT جدید:",
-        "train_mode_label": "حالت آموزش:",
-        "train_mode_replace": "جایگزین کردن کل دانش",
-        "train_mode_append": "افزودن به دانش فعلی",
-        "train_btn": "🚀 ذخیره و آموزش سریع",
-        "reset_kb_btn": "🗑️ بازگشت به پیش‌فرض",
-        "spinner_train": "در حال پردازش و ذخیره‌سازی سند...",
-        "train_success": "🎉 سند با موفقیت به پایگاه دانش اضافه شد!",
-        "default_source": "دیتاست پیش‌فرض (مواد ۱ تا ۴ قانون اساسی ترکیه)",
-        "active_kb": "🧠 دانش فعال:",
+        "tau_ret_label": "آستانه دروازه اول (τ_ret)",
+        "tau_ret_help": "حداقل امتیاز ارتباط سند در مرحله بازیابی",
+        "tau_gen_label": "آستانه دروغ‌سنجی Ragas (τ_gen)",
+        "tau_gen_help": "حداقل امتیاز وفاداری پاسخ به متن منبع",
+        "upload_label": "انتخاب کتاب یا قانون (PDF / TXT):",
+        "train_mode_label": "روش ثبت دانش:",
+        "train_mode_append": "افزودن به کتاب‌های فعلی",
+        "train_mode_replace": "جایگزینی کل دانش",
+        "train_btn": "🚀 آموزش و ثبت در تاریخچه",
+        "reset_kb_btn": "🔄 بازگشت به دیتاست پایه",
+        "spinner_train": "در حال استخراج مواد قانونی و ثبت در تاریخچه دفاع...",
+        "train_success": "🎉 کتاب با موفقیت آموزش داده شد و در گزارش دفاع ثبت گردید!",
+        "default_source": "دیتاست پایه (مواد ۱ تا ۴ قانون اساسی ترکیه)",
+        "active_kb": "🧠 کتاب‌های فعال:",
         "chunks_unit": "قطعه",
         "active_session_badge": "📁 دسته:",
-        "chat_placeholder": "سؤال خود را به زبان دری یا ترکی بنویسید (یا سلام کنید)...",
-        "spinner_process": "در حال ترجمه حقوقی، جستجو در اسناد و بررسی دو دروازه...",
+        "chat_placeholder": "سؤال حقوقی خود را به دری یا ترکی بپرسید...",
+        "spinner_process": "در حال ترجمه حقوقی، بازیابی اسناد و بررسی دو دروازه...",
         "verified_badge": "✅ پاسخ تأیید شده (مطابق با منبع)",
-        "conversational_badge": "💬 دستیار هوشمند (پاسخ گفتگویی / راهنما)",
-        "abstain_1": "⚠️ **خودداری در مرحله اول (Retrieval Abstention):** در اسناد آموزش‌داده‌شده اطلاعات مرتبط و کافی برای پاسخ به این پرسش یافت نشد.",
-        "abstain_2": "🛑 **خودداری در مرحله دوم (Generation Abstention):** پاسخ اولیه مدل با متن سند منبع مطابقت کامل نداشت و به دلیل احتمال توهم (Hallucination) مسدود شد.",
-        "api_error": "❌ خطا در ارتباط با API. کلید GROQ_API_KEY را در تنظیمات یا Secrets وارد کنید.",
-        "xray_expander": "🔬 جزئیات تحلیل، بازنویسی سؤال و امتیازهای دو دروازه (کلیک کنید)",
+        "conversational_badge": "💬 دستیار هوشمند (راهنما)",
+        "abstain_1": "⚠️ **خودداری در مرحله اول (Retrieval Abstention):** در اسناد آموزش‌داده‌شده اطلاعات مرتبط برای پاسخ به این پرسش یافت نشد.",
+        "abstain_2": "🛑 **خودداری در مرحله دوم (Generation Abstention):** پاسخ اولیه با متن منبع مطابقت کامل نداشت و مسدود شد.",
+        "api_error": "❌ خطا در ارتباط با API.",
+        "xray_expander": "🔬 جزئیات تحلیل، بازنویسی سؤال و امتیازهای دو دروازه",
         "metric_ret": "امتیاز دروازه اول (Retrieval)",
-        "metric_gen": "امتیاز دروغ‌سنجی دروازه دوم (Ragas Faithfulness)",
+        "metric_gen": "امتیاز دروازه دوم (Faithfulness)",
         "threshold_prefix": "آستانه:",
-        "expanded_query_label": "ترجمه حقوقی و کلمات کلیدی استخراج‌شده برای جستجو:",
-        "draft_label": "پاسخ خام مدل قبل از فیلتر:",
-        "doc_label": "سند بازیابی‌شده از پایگاه دانش:",
+        "expanded_query_label": "ترجمه حقوقی و معادل‌سازی چندزبانه:",
+        "draft_label": "پاسخ خام قبل از فیلتر:",
+        "doc_label": "سند بازیابی‌شده:",
         "nli_prefix": "داور Ragas:",
-        "sim_hallucination": "🧪 شبیه‌سازی عمدی توهم (تست دروازه دوم)",
-        "sim_help": "با فعال کردن این گزینه، مدل عمداً پاسخی خلاف متن سند می‌سازد.",
+        "sim_hallucination": "🧪 شبیه‌سازی توهم (تست دروازه ۲)",
+        "sim_help": "تولید عمدی پاسخ خلاف متن برای تست دروازه دوم",
         "fake_hallucination": "بر اساس قوانین موجود، پایتخت ترکیه شهر استانبول است و زبان رسمی آن انگلیسی تعیین شده است.",
-        "sys_prompt": "تو یک دستیار حقوقی دقیق هستی که فقط و فقط بر اساس متن (Context) داده شده، پاسخ را در قالب جملات کامل، روشن و مستند (با ذکر شماره ماده در صورت وجود) به زبان فارسی دری روان می‌نویسی. هیچ اطلاعاتی خارج از متن اضافه نکن."
+        "sys_prompt": "تو یک دستیار حقوقی دقیق هستی که فقط و فقط بر اساس متن (Context) داده شده، پاسخ را در قالب جملات کامل، روشن و مستند (با ذکر شماره ماده در صورت وجود) به زبان فارسی دری روان می‌نویسی. هیچ اطلاعاتی خارج از متن اضافه نکن.",
+        "defense_stats_title": "📈 آمار کل برای ارائه دفاع",
+        "defense_books_title": "📚 تاریخچه کتاب‌های آموزش‌داده‌شده",
+        "defense_notes_title": "🛠️ ثبت مراحل حل مشکل (برای دفاع)",
+        "defense_note_placeholder": "مثلاً: افزودن ماژول ترجمه حقوقی برای درک کلمات هم‌معنی دری و ترکی...",
+        "defense_add_note_btn": "➕ ثبت این دستاورد در تاریخچه"
     },
     "Türkçe": {
         "dir": "ltr",
         "align": "left",
         "title": "🛡️ İki Aşamalı Çekimserlik (Abstention) RAG Sistemi",
-        "box_train_title": "📂 Model Eğitimi ve Dosya Yükleme",
-        "box_settings_title": "🎚️ Doğruluk Derecesi ve Eşikler",
-        "cat_header": "🗂️ Sohbet Kategorileri",
+        "tab_chats": "💬 Sohbetler",
+        "tab_train": "📚 Eğitim",
+        "tab_defense": "📊 Savunma & Ayarlar",
         "new_chat_btn": "➕ Yeni Sohbet",
-        "select_cat_label": "Kategori Seçin:",
-        "new_cat_option": "✨ + Yeni Kategori Oluştur...",
+        "select_cat_label": "Test Kategorisi:",
+        "new_cat_option": "✨ + Yeni Kategori...",
         "new_cat_input": "Yeni kategori adı:",
         "create_cat_btn": "Oluştur",
         "sessions_in_cat": "Bu Kategorideki Sohbetler:",
         "delete_chat_btn": "🗑️ Aktif Sohbeti Sil",
-        "download_csv_btn": "📥 Raporu İndir (CSV)",
+        "download_csv_btn": "📥 Tüm Deney Raporunu İndir (CSV)",
+        "download_defense_btn": "📑 Proje Savunma Günlüğünü İndir (JSON)",
         "default_cats": ["Anayasa (Temel Testler)", "Çekimserlik ve Halüsinasyon Testleri", "Hoca Sunum Raporu"],
         "untitled_chat": "Yeni Sohbet",
-        "api_status_ok": "🔑 API Bağlantısı: Aktif",
-        "api_status_missing": "⚠️ API anahtarı tanımlanmadı",
-        "add_api_btn": "➕ Yeni API Anahtarı Ekle",
-        "new_api_input": "Yeni Groq API anahtarını buraya yapıştırın:",
-        "save_api_btn": "Kalıcı Olarak Kaydet",
-        "api_saved_msg": "✅ Yeni anahtar kaydedildi!",
-        "api_invalid_msg": "❌ Geçersiz anahtar formatı.",
-        "tau_ret_label": "Getirme Eşiği (τ_ret)",
-        "tau_ret_help": "Getirilen belgenin alaka skoru bu değerin altındaysa sistem ilk aşamada durur.",
-        "tau_gen_label": "Ragas Sadakat Eşiği (τ_gen)",
-        "tau_gen_help": "Değer yükseldikçe sistem halüsinasyon ve yanlış bilgiyi daha sıkı engeller.",
-        "upload_label": "Yeni PDF veya TXT dosyası:",
+        "api_status_ok": "🔑 API Bağlantısı Aktif",
+        "api_status_missing": "⚠️ API anahtarı eksik",
+        "add_api_btn": "🔑 Groq API Anahtarını Ayarla",
+        "new_api_input": "Yeni API anahtarını yapıştırın:",
+        "save_api_btn": "Kaydet",
+        "api_saved_msg": "✅ Anahtar kaydedildi!",
+        "api_invalid_msg": "❌ Geçersiz anahtar.",
+        "tau_ret_label": "1. Kapı Eşiği (τ_ret)",
+        "tau_ret_help": "Belge getirme aşaması minimum alaka eşiği",
+        "tau_gen_label": "2. Kapı Ragas Eşiği (τ_gen)",
+        "tau_gen_help": "Bağlamsal sadakat (Faithfulness) minimum eşiği",
+        "upload_label": "Yeni Kanun / Kitap (PDF / TXT):",
         "train_mode_label": "Eğitim Modu:",
+        "train_mode_append": "Mevcut kitaplara ekle",
         "train_mode_replace": "Mevcut bilgiyi değiştir",
-        "train_mode_append": "Mevcut bilginin üzerine ekle",
-        "train_btn": "🚀 Kaydet ve Eğit",
-        "reset_kb_btn": "🗑️ Varsayılan Veri Setine Dön",
-        "spinner_train": "Dosya işleniyor ve kaydediliyor...",
-        "train_success": "🎉 Belge bilgi tabanına başarıyla eklendi!",
+        "train_btn": "🚀 Eğit ve Günlüğe Kaydet",
+        "reset_kb_btn": "🔄 Varsayılan Veri Setine Dön",
+        "spinner_train": "Maddeler ayrıştırılıyor ve savunma günlüğüne işleniyor...",
+        "train_success": "🎉 Belge eğitildi ve savunma günlüğüne kaydedildi!",
         "default_source": "Varsayılan Veri Seti (Türkiye Anayasası Madde 1–4)",
-        "active_kb": "🧠 Aktif Bilgi:",
+        "active_kb": "🧠 Aktif Kaynaklar:",
         "chunks_unit": "parça",
         "active_session_badge": "📁 Kategori:",
-        "chat_placeholder": "Sorunuzu Türkçe veya Darice yazın (veya merhaba deyin)...",
-        "spinner_process": "Mesaj analiz ediliyor ve kapılar kontrol ediliyor...",
+        "chat_placeholder": "Hukuki sorunuzu Türkçe veya Darice yazın...",
+        "spinner_process": "Sorgu çevriliyor, belgeler taranıyor ve kapılar denetleniyor...",
         "verified_badge": "✅ Doğrulanmış Yanıt (Verified)",
-        "conversational_badge": "💬 Akıllı Asistan (Genel Sohbet / Rehber)",
-        "abstain_1": "⚠️ **1. Aşamada Çekimserlik (Retrieval Abstention):** Eğitilen belgelerde bu soruyu yanıtlamak için yeterli ve ilgili bilgi bulunamadı.",
-        "abstain_2": "🛑 **2. Aşamada Çekimserlik (Generation Abstention):** Üretilen taslak yanıt kaynak metinle tam doğrulanamadığı için yanılsama (Hallucination) riskine karşı engellendi.",
-        "api_error": "❌ API bağlantı hatası. Ayarlar veya Secrets üzerinden geçerli bir GROQ_API_KEY girin.",
-        "xray_expander": "🔬 X-Ray Analiz, Sorgu Genişletme ve Kapı Skorları (Tıklayın)",
+        "conversational_badge": "💬 Akıllı Asistan (Rehber)",
+        "abstain_1": "⚠️ **1. Aşamada Çekimserlik (Retrieval Abstention):** Eğitilen belgelerde bu soruyu yanıtlamak için yeterli bilgi bulunamadı.",
+        "abstain_2": "🛑 **2. Aşamada Çekimserlik (Generation Abstention):** Taslak yanıt kaynak metinle tam doğrulanamadığı için engellendi.",
+        "api_error": "❌ API bağlantı hatası.",
+        "xray_expander": "🔬 X-Ray Analiz, Sorgu Çevirisi ve Kapı Skorları",
         "metric_ret": "1. Kapı Skoru (Retrieval)",
-        "metric_gen": "2. Kapı Doğruluk Skoru (Ragas Faithfulness)",
+        "metric_gen": "2. Kapı Skoru (Faithfulness)",
         "threshold_prefix": "Eşik:",
-        "expanded_query_label": "Akıllı Sorgu Genişletme ve Çok Dilli Eşleştirme:",
-        "draft_label": "Filtre Öncesi Ham Model Yanıtı:",
+        "expanded_query_label": "Hukuki Sorgu Genişletme ve Çeviri:",
+        "draft_label": "Filtre Öncesi Ham Yanıt:",
         "doc_label": "Getirilen Kaynak Belge:",
         "nli_prefix": "Ragas Doğrulayıcı:",
-        "sim_hallucination": "🧪 Kasıtlı Yanılsama Simülasyonu (2. Kapı Testi)",
-        "sim_help": "İşaretlendiğinde model kasıtlı olarak bağlama aykırı bir yanıt üretir.",
+        "sim_hallucination": "🧪 Kasıtlı Yanılsama Simülasyonu",
+        "sim_help": "2. kapıyı test etmek için kasıtlı yanlış bilgi üretir",
         "fake_hallucination": "Mevcut yasalara göre Türkiye'nin başkenti İstanbul'dur ve resmi dili İngilizce olarak belirlenmiştir.",
-        "sys_prompt": "Sen sadece verilen bağlama (Context) göre cevap veren katı kurallı bir hukuk asistanısın. Cevabını madde numarasına atıf yaparak tam ve kurallı bir Türkçe cümle halinde yaz. Bağlamda yazmayan hiçbir bilgiyi kesinlikle ekleme."
+        "sys_prompt": "Sen sadece verilen bağlama (Context) göre cevap veren katı kurallı bir hukuk asistanısın. Cevabını madde numarasına atıf yaparak tam ve kurallı bir Türkçe cümle halinde yaz. Bağlamda yazmayan hiçbir bilgiyi kesinlikle ekleme.",
+        "defense_stats_title": "📈 Savunma Sunumu Özet İstatistikleri",
+        "defense_books_title": "📚 Eğitilen Kitap / Kanun Geçmişi",
+        "defense_notes_title": "🛠️ Çözülen Sorunlar ve Geliştirme Adımları",
+        "defense_note_placeholder": "Örn: Eş anlamlı sorgular için çok dilli sorgu genişletme eklendi...",
+        "defense_add_note_btn": "➕ Geliştirme Adımını Kaydet"
     }
 }
 
@@ -208,11 +222,15 @@ st.markdown(f"""
     .main .block-container {{
         direction: {T['dir']};
         text-align: {T['align']};
-        padding-top: 1.5rem;
+        padding-top: 1.2rem;
     }}
     section[data-testid="stSidebar"] {{
         direction: {T['dir']};
         text-align: {T['align']};
+    }}
+    section[data-testid="stSidebar"] .stButton button {{
+        border-radius: 8px;
+        margin-bottom: 2px;
     }}
     .stChatMessage, .stAlert, .stExpander, .stMetric, p, h1, h2, h3, label {{
         direction: {T['dir']};
@@ -227,6 +245,50 @@ st.markdown(f"""
 
 st.title(T["title"])
 
+# --- مدیریت دفترچه وقایع دفاع (Defense & Training History) ---
+def load_defense_history():
+    if os.path.exists(DEFENSE_LOG_FILE):
+        try:
+            with open(DEFENSE_LOG_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    default_history = {
+        "training_events": [
+            {
+                "timestamp": "2026-12-01 10:00",
+                "file_name": "Türkiye Anayasası (Madde 1-4 Başlangıç)",
+                "mode": "Başlangıç / پایه",
+                "chunks_added": 4,
+                "total_chunks_after": 4
+            }
+        ],
+        "milestones": [
+            {
+                "timestamp": "2026-12-02 14:30",
+                "note": "مشکل ۱: رد بیش‌ازحد (Over-refusal) در پاسخ‌های کوتاه حل شد با اجبار مدل به تولید جملات کامل مستند."
+            },
+            {
+                "timestamp": "2026-12-03 18:15",
+                "note": "مشکل ۲: خطای حافظه رم (OOM) با معماری سبک مبتنی بر Groq API و قطعه‌بندی هوشمند مواد قانونی برطرف شد."
+            },
+            {
+                "timestamp": "2026-12-05 15:30",
+                "note": "مشکل ۳: عدم درک کلمات هم‌معنی (مثل «بیرق» به جای «bayrak») با افزودن ماژول ترجمه حقوقی چندزبانه (Query Expansion) حل شد."
+            }
+        ]
+    }
+    save_defense_history(default_history)
+    return default_history
+
+def save_defense_history(history_data):
+    with open(DEFENSE_LOG_FILE, "w", encoding="utf-8") as f:
+        json.dump(history_data, f, ensure_ascii=False, indent=2)
+
+if "defense_history" not in st.session_state:
+    st.session_state.defense_history = load_defense_history()
+
+# --- مدیریت جلسات گفتگو ---
 def load_sessions_data():
     if os.path.exists(SESSIONS_FILE):
         try:
@@ -273,9 +335,9 @@ def generate_all_sessions_csv(sessions_dict):
     output.write('\ufeff')
     writer = csv.writer(output)
     writer.writerow([
-        "Kategori", "Oturum", "Zaman", "Soru", "Genisletilmis Sorgu", "Karar",
-        "1. Kapi Skoru", "Tau_Ret", "2. Kapi Skoru", "Tau_Gen",
-        "Dogrulayici", "LLM Modeli", "Ham Yanit", "Getirilen Belge"
+        "Kategori", "Oturum", "Zaman", "Soru", "Genisletilmis_Sorgu", "Karar",
+        "1_Kapi_Skoru", "Tau_Ret", "2_Kapi_Skoru", "Tau_Gen",
+        "Dogrulayici", "LLM_Modeli", "Ham_Yanit", "Getirilen_Belge"
     ])
     for sess in sessions_dict.values():
         for item in sess.get("messages", []):
@@ -305,6 +367,7 @@ if "active_session_id" not in st.session_state or st.session_state.active_sessio
     all_ids = list(st.session_state.sessions_data["sessions"].keys())
     st.session_state.active_session_id = all_ids[-1] if all_ids else create_new_session(T["default_cats"][0], T["untitled_chat"])
 
+# --- مدیریت پایگاه دانش ---
 def split_long_text(text, max_len=1500, overlap=150):
     if len(text) <= max_len:
         return [text]
@@ -378,56 +441,60 @@ if "kb_initialized" not in st.session_state:
         st.session_state.kb_meta = None
     st.session_state.kb_initialized = True
 
+# --- طراحی مدرن و تب‌بندی‌شده نوار کناری (Sidebar) ---
 with st.sidebar:
-    st.subheader(T["cat_header"])
-    categories = st.session_state.sessions_data["categories"]
-    current_sess = st.session_state.sessions_data["sessions"][st.session_state.active_session_id]
-    current_cat = current_sess["category"] if current_sess["category"] in categories else categories[0]
+    tab_chats, tab_train, tab_defense = st.tabs([T["tab_chats"], T["tab_train"], T["tab_defense"]])
 
-    cat_options = categories + [T["new_cat_option"]]
-    selected_cat_box = st.selectbox(T["select_cat_label"], options=cat_options, index=cat_options.index(current_cat))
+    # تب ۱: گفتگوها و دسته‌بندی‌ها
+    with tab_chats:
+        categories = st.session_state.sessions_data["categories"]
+        current_sess = st.session_state.sessions_data["sessions"][st.session_state.active_session_id]
+        current_cat = current_sess["category"] if current_sess["category"] in categories else categories[0]
 
-    if selected_cat_box == T["new_cat_option"]:
-        new_cat_name = st.text_input(T["new_cat_input"])
-        if st.button(T["create_cat_btn"], use_container_width=True):
-            if new_cat_name and new_cat_name.strip():
-                clean_cat = new_cat_name.strip()
-                if clean_cat not in categories:
-                    st.session_state.sessions_data["categories"].append(clean_cat)
-                create_new_session(clean_cat, T["untitled_chat"])
-                st.rerun()
-    else:
-        active_cat = selected_cat_box
-        if st.button(T["new_chat_btn"], type="primary", use_container_width=True):
-            create_new_session(active_cat, T["untitled_chat"])
-            st.rerun()
+        cat_options = categories + [T["new_cat_option"]]
+        selected_cat_box = st.selectbox(T["select_cat_label"], options=cat_options, index=cat_options.index(current_cat))
 
-        cat_sessions = [s for s in st.session_state.sessions_data["sessions"].values() if s["category"] == active_cat]
-        if not cat_sessions:
-            create_new_session(active_cat, T["untitled_chat"])
-            st.rerun()
-
-        st.caption(T["sessions_in_cat"])
-        for s in reversed(cat_sessions):
-            is_active = (s["id"] == st.session_state.active_session_id)
-            btn_label = f"{'🟢' if is_active else '💬'} {s['title']} ({len(s['messages'])})"
-            if st.button(btn_label, key=f"sess_{s['id']}", use_container_width=True):
-                st.session_state.active_session_id = s["id"]
+        if selected_cat_box == T["new_cat_option"]:
+            new_cat_name = st.text_input(T["new_cat_input"])
+            if st.button(T["create_cat_btn"], use_container_width=True):
+                if new_cat_name and new_cat_name.strip():
+                    clean_cat = new_cat_name.strip()
+                    if clean_cat not in categories:
+                        st.session_state.sessions_data["categories"].append(clean_cat)
+                    create_new_session(clean_cat, T["untitled_chat"])
+                    st.rerun()
+        else:
+            active_cat = selected_cat_box
+            if st.button(T["new_chat_btn"], type="primary", use_container_width=True):
+                create_new_session(active_cat, T["untitled_chat"])
                 st.rerun()
 
-        if len(st.session_state.sessions_data["sessions"]) > 1:
-            if st.button(T["delete_chat_btn"], use_container_width=True):
-                del st.session_state.sessions_data["sessions"][st.session_state.active_session_id]
-                save_sessions_data(st.session_state.sessions_data)
-                st.session_state.active_session_id = list(st.session_state.sessions_data["sessions"].keys())[-1]
+            cat_sessions = [s for s in st.session_state.sessions_data["sessions"].values() if s["category"] == active_cat]
+            if not cat_sessions:
+                create_new_session(active_cat, T["untitled_chat"])
                 st.rerun()
 
-    st.divider()
+            st.caption(T["sessions_in_cat"])
+            for s in reversed(cat_sessions):
+                is_active = (s["id"] == st.session_state.active_session_id)
+                btn_label = f"{'🟢' if is_active else '💬'} {s['title']} ({len(s['messages'])})"
+                if st.button(btn_label, key=f"sess_{s['id']}", use_container_width=True):
+                    st.session_state.active_session_id = s["id"]
+                    st.rerun()
 
-    with st.expander(T["box_train_title"], expanded=False):
+            if len(st.session_state.sessions_data["sessions"]) > 1:
+                st.divider()
+                if st.button(T["delete_chat_btn"], use_container_width=True):
+                    del st.session_state.sessions_data["sessions"][st.session_state.active_session_id]
+                    save_sessions_data(st.session_state.sessions_data)
+                    st.session_state.active_session_id = list(st.session_state.sessions_data["sessions"].keys())[-1]
+                    st.rerun()
+
+    # تب ۲: آموزش مدل و آپلود فایل‌های حقوقی
+    with tab_train:
         uploaded_file = st.file_uploader(T["upload_label"], type=["pdf", "txt"])
         if uploaded_file is not None:
-            train_mode = st.radio(T["train_mode_label"], [T["train_mode_replace"], T["train_mode_append"]])
+            train_mode = st.radio(T["train_mode_label"], [T["train_mode_append"], T["train_mode_replace"]])
             if st.button(T["train_btn"], type="primary", use_container_width=True):
                 with st.spinner(T["spinner_train"]):
                     saved_file_path = os.path.join(KB_DIR, uploaded_file.name)
@@ -445,31 +512,102 @@ with st.sidebar:
                     meta = save_kb_to_disk(final_chunks, files_list)
                     st.session_state.chunks = final_chunks
                     st.session_state.kb_meta = meta
+
+                    # ثبت خودکار این کتاب در تاریخچه دفاع پروژه
+                    st.session_state.defense_history["training_events"].append({
+                        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                        "file_name": uploaded_file.name,
+                        "mode": train_mode,
+                        "chunks_added": len(new_chunks),
+                        "total_chunks_after": len(final_chunks)
+                    })
+                    save_defense_history(st.session_state.defense_history)
                     st.session_state.just_trained = True
                     st.rerun()
 
+        st.divider()
+        st.markdown(f"**{T['defense_books_title']}**")
+        for ev in reversed(st.session_state.defense_history.get("training_events", [])):
+            st.caption(f"📘 **{ev['file_name']}**\n🕒 {ev['timestamp']} | +{ev['chunks_added']} قطعه (کل: {ev['total_chunks_after']})")
+
         if st.session_state.kb_meta is not None:
+            st.divider()
             if st.button(T["reset_kb_btn"], use_container_width=True):
                 for fname in os.listdir(KB_DIR):
-                    if fname != "sessions.json":
+                    if fname not in ("sessions.json", "defense_history.json"):
                         os.remove(os.path.join(KB_DIR, fname))
                 del st.session_state["kb_initialized"]
                 st.rerun()
 
-    with st.expander(T["box_settings_title"], expanded=False):
+    # تب ۳: گزارش دفاع، تنظیمات آستانه‌ها و خروجی اکسل
+    with tab_defense:
+        st.markdown(f"**{T['defense_stats_title']}**")
+        total_q = sum(len(s["messages"]) for s in st.session_state.sessions_data["sessions"].values())
+        verified_q = sum(
+            1 for s in st.session_state.sessions_data["sessions"].values()
+            for m in s["messages"] if m["result"].get("decision") == "VERIFIED_ANSWER"
+        )
+        abstained_q = sum(
+            1 for s in st.session_state.sessions_data["sessions"].values()
+            for m in s["messages"] if "ABSTAINED" in str(m["result"].get("decision", ""))
+        )
+        m1, m2 = st.columns(2)
+        m1.metric("کل تست‌ها", total_q)
+        m2.metric("تأیید / خودداری", f"{verified_q} / {abstained_q}")
+
+        st.divider()
         tau_ret = st.slider(T["tau_ret_label"], 0.0, 1.0, 0.42, 0.03, help=T["tau_ret_help"])
         tau_gen = st.slider(T["tau_gen_label"], 0.0, 1.0, 0.55, 0.05, help=T["tau_gen_help"])
         force_hallucination = st.checkbox(T["sim_hallucination"], value=False, help=T["sim_help"])
+
+        st.divider()
+        st.markdown(f"**{T['defense_notes_title']}**")
+        new_milestone = st.text_input(T["defense_note_placeholder"], label_visibility="collapsed", placeholder=T["defense_note_placeholder"])
+        if st.button(T["defense_add_note_btn"], use_container_width=True):
+            if new_milestone and new_milestone.strip():
+                st.session_state.defense_history["milestones"].append({
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "note": new_milestone.strip()
+                })
+                save_defense_history(st.session_state.defense_history)
+                st.rerun()
+
+        with st.expander("📜 مشاهده خط زمانی حل مشکلات", expanded=False):
+            for ms in reversed(st.session_state.defense_history.get("milestones", [])):
+                st.caption(f"🔹 **{ms['timestamp']}**: {ms['note']}")
+
+        st.divider()
+        csv_report = generate_all_sessions_csv(st.session_state.sessions_data["sessions"])
+        st.download_button(
+            label=T["download_csv_btn"],
+            data=csv_report,
+            file_name=f"RAG_Test_Results_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+        full_defense_export = {
+            "exported_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "active_knowledge_base": st.session_state.kb_meta,
+            "total_chunks": len(st.session_state.chunks),
+            "defense_history": st.session_state.defense_history,
+            "all_chat_sessions": st.session_state.sessions_data
+        }
+        st.download_button(
+            label=T["download_defense_btn"],
+            data=json.dumps(full_defense_export, ensure_ascii=False, indent=2).encode("utf-8"),
+            file_name=f"Defense_Archive_{datetime.now().strftime('%Y%m%d_%H%M')}.json",
+            mime="application/json",
+            use_container_width=True
+        )
 
         st.divider()
         status_text = T["api_status_ok"] if get_active_api_key() else T["api_status_missing"]
         st.caption(status_text)
         if "show_add_api" not in st.session_state:
             st.session_state.show_add_api = False
-
         if st.button(T["add_api_btn"], use_container_width=True):
             st.session_state.show_add_api = not st.session_state.show_add_api
-
         if st.session_state.show_add_api:
             new_key_val = st.text_input(T["new_api_input"], type="password")
             if st.button(T["save_api_btn"], use_container_width=True):
@@ -481,16 +619,7 @@ with st.sidebar:
                 else:
                     st.error(T["api_invalid_msg"])
 
-    st.divider()
-    csv_report = generate_all_sessions_csv(st.session_state.sessions_data["sessions"])
-    st.download_button(
-        label=T["download_csv_btn"],
-        data=csv_report,
-        file_name=f"RAG_Report_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
-        mime="text/csv",
-        use_container_width=True
-    )
-
+# --- بخش اصلی صفحه چت ---
 active_session = st.session_state.sessions_data["sessions"][st.session_state.active_session_id]
 
 if st.session_state.kb_meta is not None:
@@ -660,7 +789,7 @@ def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
 ۱. پاسخ‌گویی دقیق به سؤالات حقوقی بر اساس منابع آموزش‌داده‌شده فعلی ({kb_files_desc})
 ۲. جستجوی چندزبانه (می‌توانید به دری/فارسی بپرسید و سیستم از قوانین ترکی پاسخ مستند می‌دهد)
 ۳. جلوگیری هوشمند از دروغ و توهم (اگر پاسخی در قوانین نباشد، به‌جای حدس زدن با مکانیزم دو مرحله‌ای اطلاع می‌دهد)
-۴. امکان آپلود قوانین جدید و دریافت گزارش آزمایش‌ها
+۴. ثبت کامل تاریخچه آموزش و آزمایش‌ها برای ارائه و دفاع آکادمیک
 پیام کاربر: {query}"""
         chat_reply, active_model = call_chat_with_fallback(
             client,
@@ -703,7 +832,6 @@ def run_two_stage_pipeline(query):
         expanded_query, chosen_model = expand_and_translate_query(query, client, prioritized)
         prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
 
-        # جستجو هم با ترجمه ترکی و هم با سؤال اصلی در میان ۱۰ قطعه برتر
         candidates = retrieve_top_candidates(f"{expanded_query} {query}", st.session_state.chunks, top_k=10)
         candidates_text = "\n\n".join([f"[Passage {i+1}]:\n{c}" for i, c in enumerate(candidates)])
 
