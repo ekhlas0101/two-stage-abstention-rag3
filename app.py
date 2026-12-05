@@ -141,6 +141,8 @@ TEXTS = {
         "active_kb": "🧠 کتاب‌های فعال:",
         "chunks_unit": "قطعه",
         "active_session_badge": "📁 دسته:",
+        "voice_lang_label": "🎙️ زبان گفتار صوتی:",
+        "voice_lang_opts": ["🌐 خودکار (دری + ترکی)", "🇦🇫 دری / فارسی", "🇹🇷 Türkçe"],
         "chat_placeholder": "سؤال خود را بنویسید، فایل عکس/ویدیو بفرستید یا از دکمه صدا استفاده کنید...",
         "spinner_audio": "در حال تبدیل صدا به متن و ذخیره فایل صوتی...",
         "spinner_media": "در حال تحلیل تصویر / ویدیو و تشخیص مشکل و راه‌حل...",
@@ -168,7 +170,7 @@ TEXTS = {
         "defense_stats_title": "📈 آمار کل برای ارائه دفاع",
         "defense_books_title": "📚 تاریخچه کتاب‌های آموزش‌داده‌شده",
         "defense_notes_title": "🛠️ ثبت مراحل حل مشکل (برای دفاع)",
-        "defense_note_placeholder": "مثلاً: بهبود تشخیص گفتار دری با تنظیم language='fa' در Whisper...",
+        "defense_note_placeholder": "مثلاً: پشتیبانی هم‌زمان از تشخیص صوتی دری و ترکی...",
         "defense_add_note_btn": "➕ ثبت این دستاورد در تاریخچه"
     },
     "Türkçe": {
@@ -212,6 +214,8 @@ TEXTS = {
         "active_kb": "🧠 Aktif Kaynaklar:",
         "chunks_unit": "parça",
         "active_session_badge": "📁 Kategori:",
+        "voice_lang_label": "🎙️ Sesli Soru Dili:",
+        "voice_lang_opts": ["🌐 Otomatik (Türkçe + Darice)", "🇹🇷 Türkçe", "🇦🇫 Darice / Farsça"],
         "chat_placeholder": "Sorunuzu yazın, fotoğraf/video ekleyin veya mikrofona basın...",
         "spinner_audio": "Ses metne dönüştürülüyor ve arşivleniyor...",
         "spinner_media": "Görsel / video analiz ediliyor, sorun ve çözüm belirleniyor...",
@@ -239,7 +243,7 @@ TEXTS = {
         "defense_stats_title": "📈 Savunma Sunumu Özet İstatistikleri",
         "defense_books_title": "📚 Eğitilen Kitap / Kanun Geçmişi",
         "defense_notes_title": "🛠️ Çözülen Sorunlar ve Geliştirme Adımları",
-        "defense_note_placeholder": "Örn: Ses tanıma dili açıkça belirlenerek doğruluk artırıldı...",
+        "defense_note_placeholder": "Örn: Hem Türkçe hem Darice ses algılama eklendi...",
         "defense_add_note_btn": "➕ Geliştirme Adımını Kaydet"
     }
 }
@@ -306,12 +310,8 @@ def load_defense_history():
                 "note": "مشکل ۳: عدم درک کلمات هم‌معنی (مثل «بیرق» به جای «bayrak») با افزودن ماژول ترجمه حقوقی چندزبانه حل شد."
             },
             {
-                "timestamp": "2026-12-05 18:55",
-                "note": "قابلیت ۴: یکپارچه‌سازی نوار ورودی پایین صفحه با پشتیبانی هم‌زمان از صدا، تصویر و ویدیو برای تشخیص مشکل و راه‌حل."
-            },
-            {
-                "timestamp": "2026-12-05 19:05",
-                "note": "مشکل ۵: رفع خطای تشخیص زبان صوتی دری (تبدیل اشتباه به ایسلندی) با قفل کردن پارامتر زبان Whisper و افزودن پرامپت راهنما."
+                "timestamp": "2026-12-05 19:15",
+                "note": "قابلیت ۴: تشخیص هوشمند صوت دو زبانه (دری/فارسی و ترکی هم‌زمان) همراه با تحلیل تصویر و ویدیو."
             }
         ]
     }
@@ -488,7 +488,7 @@ if "kb_initialized" not in st.session_state:
         st.session_state.kb_meta = None
     st.session_state.kb_initialized = True
 
-# --- نوار کناری مدرن و تب‌بندی‌شده ---
+# --- نوار کناری ---
 with st.sidebar:
     tab_chats, tab_train, tab_defense = st.tabs([T["tab_chats"], T["tab_train"], T["tab_defense"]])
 
@@ -683,8 +683,8 @@ if st.session_state.get("just_trained"):
 
 st.divider()
 
-# --- توابع صدا، تصویر و ویدیو ---
-def transcribe_audio_bytes(audio_bytes, filename_ext="wav"):
+# --- توابع صدا (دری + ترکی هم‌زمان)، تصویر و ویدیو ---
+def transcribe_audio_bytes(audio_bytes, filename_ext="wav", voice_mode="auto"):
     active_key = get_active_api_key()
     if not active_key:
         return None, None
@@ -695,24 +695,29 @@ def transcribe_audio_bytes(audio_bytes, filename_ext="wav"):
     with open(audio_path, "wb") as f:
         f.write(audio_bytes)
 
-    lang_code = "fa" if selected_lang == "دری (فارسی)" else "tr"
-    whisper_hint = (
-        "سؤال حقوقی به زبان فارسی دری درباره قوانین ترکیه، اجازه کاری، اقامت دانشجویی و قانون اساسی."
-        if lang_code == "fa"
-        else "Türkiye kanunları, çalışma izni, öğrenci ikameti ve anayasa hakkında Türkçe hukuki soru."
-    )
-
     client = Groq(api_key=active_key)
+
+    # تنظیم هوشمند زبان گفتار (دری، ترکی، یا تشخیص خودکار بین این دو)
+    api_kwargs = {
+        "file": (audio_filename, audio_bytes),
+        "model": "whisper-large-v3",
+        "temperature": 0.0,
+        "response_format": "text"
+    }
+    if voice_mode == "fa":
+        api_kwargs["language"] = "fa"
+        api_kwargs["prompt"] = "سؤال حقوقی به زبان فارسی دری درباره قوانین ترکیه، اجازه کاری، اقامت دانشجویی و قانون اساسی."
+    elif voice_mode == "tr":
+        api_kwargs["language"] = "tr"
+        api_kwargs["prompt"] = "Türkiye kanunları, çalışma izni, öğrenci ikameti, medeni kanun, ceza kanunu ve anayasa hakkında Türkçe soru."
+    else:
+        # حالت خودکار دو زبانه: راهنمای دو زبانه دری و ترکی می‌دهیم تا نه به ایسلندی برود و نه به یک زبان قفل شود
+        api_kwargs["prompt"] = "Merhaba, Türkiye kanunları, çalışma izni, öğrenci ikameti. سلام، قوانین ترکیه، اجازه کاری، اقامت دانشجویی، قانون اساسی."
+
     for wm in ["whisper-large-v3", "whisper-large-v3-turbo"]:
         try:
-            transcription = client.audio.transcriptions.create(
-                file=(audio_filename, audio_bytes),
-                model=wm,
-                language=lang_code,
-                prompt=whisper_hint,
-                temperature=0.0,
-                response_format="text"
-            )
+            api_kwargs["model"] = wm
+            transcription = client.audio.transcriptions.create(**api_kwargs)
             text_out = str(transcription).strip()
             if text_out:
                 return text_out, audio_path
@@ -796,12 +801,11 @@ def analyze_image_or_video(file_obj, user_prompt_text=""):
     if is_video:
         frames_b64 = extract_video_keyframes_base64(saved_path, max_frames=4)
         video_transcript = ""
-        lang_code = "fa" if selected_lang == "دری (فارسی)" else "tr"
         try:
             tr = client.audio.transcriptions.create(
                 file=(saved_name, file_bytes),
                 model="whisper-large-v3",
-                language=lang_code,
+                prompt="Merhaba, سلام",
                 response_format="text"
             )
             video_transcript = str(tr).strip()
@@ -1010,7 +1014,7 @@ def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
 {lang_inst}
 اگر کاربر پرسید در چه مواردی می‌توانی همکاری کنی یا چه خدماتی داری، به‌صورت منظم و شماره‌گذاری‌شده توضیح بده که:
 ۱. پاسخ‌گویی دقیق به سؤالات حقوقی بر اساس منابع آموزش‌داده‌شده فعلی ({kb_files_desc})
-۲. پشتیبانی از پرسش متنی، صوتی (ضبط مستقیم صدا کنار دکمه ارسال)، تصویر و ویدیو (تشخیص مشکل و راه‌حل از روی اسکرین‌شات یا ویدیو)
+۲. پشتیبانی از پرسش متنی، صوتی (درک هم‌زمان زبان دری/فارسی و ترکی)، تصویر و ویدیو
 ۳. جلوگیری هوشمند از دروغ و توهم با مکانیزم دو مرحله‌ای
 ۴. ثبت کامل تاریخچه آموزش و آزمایش‌ها برای ارائه و دفاع آکادمیک
 پیام کاربر: {query}"""
@@ -1242,6 +1246,20 @@ def render_clean_turn(entry):
 for past_entry in active_session["messages"]:
     render_clean_turn(past_entry)
 
+# --- انتخاب زبان صدا دقیقاً بالای نوار چت (خودکار دری+ترکی / دری / ترکی) ---
+voice_choice = st.radio(
+    T["voice_lang_label"],
+    options=T["voice_lang_opts"],
+    index=0,
+    horizontal=True
+)
+if "Türkçe" in voice_choice and "دری" not in voice_choice and "Darice" not in voice_choice:
+    active_voice_mode = "tr"
+elif ("دری" in voice_choice or "Darice" in voice_choice) and "خودکار" not in voice_choice and "Otomatik" not in voice_choice:
+    active_voice_mode = "fa"
+else:
+    active_voice_mode = "auto"
+
 # --- نوار ورودی یکپارچه پایین صفحه (متن + میکروفون + عکس و ویدیو در یک ردیف) ---
 chat_submission = st.chat_input(
     T["chat_placeholder"],
@@ -1270,7 +1288,7 @@ if chat_submission:
 
     if attached_audio is not None:
         with st.spinner(T["spinner_audio"]):
-            transcribed, saved_audio_path = transcribe_audio_bytes(attached_audio.getvalue(), "wav")
+            transcribed, saved_audio_path = transcribe_audio_bytes(attached_audio.getvalue(), "wav", active_voice_mode)
         if transcribed:
             display_query = f"{transcribed}" + (f" ({user_text})" if user_text else "")
             with st.spinner(T["spinner_process"]):
@@ -1283,7 +1301,7 @@ if chat_submission:
         fname_lower = first_file.name.lower()
         if fname_lower.endswith((".wav", ".mp3", ".m4a", ".ogg")):
             with st.spinner(T["spinner_audio"]):
-                transcribed, saved_audio_path = transcribe_audio_bytes(first_file.getvalue(), fname_lower.split(".")[-1])
+                transcribed, saved_audio_path = transcribe_audio_bytes(first_file.getvalue(), fname_lower.split(".")[-1], active_voice_mode)
             if transcribed:
                 display_query = transcribed
                 with st.spinner(T["spinner_process"]):
