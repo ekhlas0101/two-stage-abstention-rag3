@@ -1,3 +1,4 @@
 streamlit
-pypdf
 groq
+pypdf
+opencv-python-headless
