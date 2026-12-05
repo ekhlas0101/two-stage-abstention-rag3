@@ -5,14 +5,22 @@ import csv
 import uuid
 import json
 import math
+import base64
+import tempfile
 from collections import Counter
 from datetime import datetime
 import streamlit as st
 from pypdf import PdfReader
 from groq import Groq
 
+try:
+    import cv2
+    CV2_AVAILABLE = True
+except Exception:
+    CV2_AVAILABLE = False
+
 st.set_page_config(
-    page_title="Two-Stage Abstention RAG",
+    page_title="Two-Stage Abstention Multimodal RAG",
     page_icon="🛡️",
     layout="wide"
 )
@@ -23,7 +31,9 @@ if os.path.exists(KB_DIR) and not os.path.isdir(KB_DIR):
 os.makedirs(KB_DIR, exist_ok=True)
 
 AUDIO_DIR = os.path.join(KB_DIR, "audio_queries")
+MEDIA_DIR = os.path.join(KB_DIR, "media_queries")
 os.makedirs(AUDIO_DIR, exist_ok=True)
+os.makedirs(MEDIA_DIR, exist_ok=True)
 
 CHUNKS_FILE = os.path.join(KB_DIR, "chunks.json")
 META_FILE = os.path.join(KB_DIR, "metadata.json")
@@ -41,8 +51,15 @@ PREFERRED_MODELS = [
     "allam-2-7b",
 ]
 
+PREFERRED_VISION_MODELS = [
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "llama-3.2-90b-vision-preview",
+    "llama-3.2-11b-vision-preview",
+]
+
 EXCLUDED_MODEL_KEYWORDS = (
-    "whisper", "guard", "tts", "orpheus", "playai", "compound", "vision", "safeguard", "embed"
+    "whisper", "guard", "tts", "orpheus", "playai", "compound", "safeguard", "embed"
 )
 
 def strip_thinking_tags(text):
@@ -87,7 +104,7 @@ TEXTS = {
     "دری (فارسی)": {
         "dir": "rtl",
         "align": "right",
-        "title": "🛡️ سیستم هوشمند RAG با خودداری دو مرحله‌ای",
+        "title": "🛡️ سیستم هوشمند چندوجهی RAG (متن، صدا، تصویر و ویدیو)",
         "tab_chats": "💬 گفتگوها",
         "tab_train": "📚 آموزش",
         "tab_defense": "📊 دفاع و تنظیمات",
@@ -100,7 +117,7 @@ TEXTS = {
         "delete_chat_btn": "🗑️ حذف گفتگوی فعلی",
         "download_csv_btn": "📥 دانلود اکسل کامل آزمایش‌ها (CSV)",
         "download_defense_btn": "📑 دانلود گزارش دفاع پروژه (JSON)",
-        "default_cats": ["قانون اساسی (تست‌های اصلی)", "تست‌های خودداری و توهم", "ارائه و دفاع نهایی استاد"],
+        "default_cats": ["قانون اساسی (تست‌های اصلی)", "تحلیل تصویر و ویدیو", "ارائه و دفاع نهایی استاد"],
         "untitled_chat": "گفتگوی جدید",
         "api_status_ok": "🔑 API فعال است",
         "api_status_missing": "⚠️ کلید API تنظیم نشده",
@@ -125,11 +142,12 @@ TEXTS = {
         "active_kb": "🧠 کتاب‌های فعال:",
         "chunks_unit": "قطعه",
         "active_session_badge": "📁 دسته:",
-        "chat_placeholder": "سؤال حقوقی خود را بنویسید یا از دکمه میکروفون زیر استفاده کنید...",
-        "audio_label": "🎙️ پرسش صوتی (ضبط صدا به دری یا ترکی — فایل صدا ذخیره می‌شود):",
+        "chat_placeholder": "سؤال خود را بنویسید، فایل عکس/ویدیو بفرستید یا از دکمه صدا استفاده کنید...",
         "spinner_audio": "در حال تبدیل صدا به متن و ذخیره فایل صوتی...",
+        "spinner_media": "در حال تحلیل تصویر / ویدیو و تشخیص مشکل و راه‌حل...",
         "audio_error": "❌ خطا در تبدیل صدا به متن. مطمئن شوید صدای واضحی ضبط شده است.",
         "audio_badge": "🎙️ سؤال صوتی ذخیره‌شده",
+        "media_badge": "🖼️ تحلیل هوشمند تصویر / ویدیو (تشخیص مشکل و راه‌حل)",
         "spinner_process": "در حال ترجمه حقوقی، بازیابی اسناد و بررسی دو دروازه...",
         "verified_badge": "✅ پاسخ تأیید شده (مطابق با منبع)",
         "conversational_badge": "💬 دستیار هوشمند (راهنما)",
@@ -151,13 +169,13 @@ TEXTS = {
         "defense_stats_title": "📈 آمار کل برای ارائه دفاع",
         "defense_books_title": "📚 تاریخچه کتاب‌های آموزش‌داده‌شده",
         "defense_notes_title": "🛠️ ثبت مراحل حل مشکل (برای دفاع)",
-        "defense_note_placeholder": "مثلاً: افزودن ماژول پرسش صوتی و ذخیره خودکار صداها...",
+        "defense_note_placeholder": "مثلاً: افزودن تحلیل چندوجهی تصویر و ویدیو به سیستم...",
         "defense_add_note_btn": "➕ ثبت این دستاورد در تاریخچه"
     },
     "Türkçe": {
         "dir": "ltr",
         "align": "left",
-        "title": "🛡️ İki Aşamalı Çekimserlik (Abstention) RAG Sistemi",
+        "title": "🛡️ Çok Modlu İki Aşamalı Çekimserlik RAG Sistemi",
         "tab_chats": "💬 Sohbetler",
         "tab_train": "📚 Eğitim",
         "tab_defense": "📊 Savunma & Ayarlar",
@@ -170,7 +188,7 @@ TEXTS = {
         "delete_chat_btn": "🗑️ Aktif Sohbeti Sil",
         "download_csv_btn": "📥 Tüm Deney Raporunu İndir (CSV)",
         "download_defense_btn": "📑 Proje Savunma Günlüğünü İndir (JSON)",
-        "default_cats": ["Anayasa (Temel Testler)", "Çekimserlik ve Halüsinasyon Testleri", "Hoca Sunum Raporu"],
+        "default_cats": ["Anayasa (Temel Testler)", "Görsel ve Video Analizi", "Hoca Sunum Raporu"],
         "untitled_chat": "Yeni Sohbet",
         "api_status_ok": "🔑 API Bağlantısı Aktif",
         "api_status_missing": "⚠️ API anahtarı eksik",
@@ -195,11 +213,12 @@ TEXTS = {
         "active_kb": "🧠 Aktif Kaynaklar:",
         "chunks_unit": "parça",
         "active_session_badge": "📁 Kategori:",
-        "chat_placeholder": "Hukuki sorunuzu yazın veya aşağıdaki mikrofondan sesli sorun...",
-        "audio_label": "🎙️ Sesli Soru Sor (Türkçe veya Darice kaydedilir ve arşivlenir):",
+        "chat_placeholder": "Sorunuzu yazın, fotoğraf/video ekleyin veya mikrofona basın...",
         "spinner_audio": "Ses metne dönüştürülüyor ve arşivleniyor...",
-        "audio_error": "❌ Ses metne dönüştürülemedi. Lütfen net bir ses kaydı deneyin.",
+        "spinner_media": "Görsel / video analiz ediliyor, sorun ve çözüm belirleniyor...",
+        "audio_error": "❌ Ses metne dönüştürülemedi.",
         "audio_badge": "🎙️ Kaydedilmiş Sesli Soru",
+        "media_badge": "🖼️ Akıllı Görsel / Video Analizi (Sorun ve Çözüm)",
         "spinner_process": "Sorgu çevriliyor, belgeler taranıyor ve kapılar denetleniyor...",
         "verified_badge": "✅ Doğrulanmış Yanıt (Verified)",
         "conversational_badge": "💬 Akıllı Asistan (Rehber)",
@@ -221,7 +240,7 @@ TEXTS = {
         "defense_stats_title": "📈 Savunma Sunumu Özet İstatistikleri",
         "defense_books_title": "📚 Eğitilen Kitap / Kanun Geçmişi",
         "defense_notes_title": "🛠️ Çözülen Sorunlar ve Geliştirme Adımları",
-        "defense_note_placeholder": "Örn: Sesli soru girişi ve otomatik ses arşivleme eklendi...",
+        "defense_note_placeholder": "Örn: Görsel ve video analiz modülü eklendi...",
         "defense_add_note_btn": "➕ Geliştirme Adımını Kaydet"
     }
 }
@@ -256,7 +275,7 @@ st.markdown(f"""
 
 st.title(T["title"])
 
-# --- مدیریت دفترچه وقایع دفاع ---
+# --- دفترچه وقایع دفاع ---
 def load_defense_history():
     if os.path.exists(DEFENSE_LOG_FILE):
         try:
@@ -285,11 +304,11 @@ def load_defense_history():
             },
             {
                 "timestamp": "2026-12-05 15:30",
-                "note": "مشکل ۳: عدم درک کلمات هم‌معنی (مثل «بیرق» به جای «bayrak») با افزودن ماژول ترجمه حقوقی چندزبانه (Query Expansion) حل شد."
+                "note": "مشکل ۳: عدم درک کلمات هم‌معنی (مثل «بیرق» به جای «bayrak») با افزودن ماژول ترجمه حقوقی چندزبانه حل شد."
             },
             {
-                "timestamp": "2026-12-05 18:45",
-                "note": "قابلیت ۴: افزودن ورودی صوتی (Whisper Speech-to-Text) و ذخیره‌سازی خودکار فایل صوتی سؤالات برای ارائه دفاع."
+                "timestamp": "2026-12-05 18:55",
+                "note": "قابلیت ۴: یکپارچه‌سازی نوار ورودی پایین صفحه با پشتیبانی هم‌زمان از صدا، تصویر و ویدیو برای تشخیص مشکل و راه‌حل."
             }
         ]
     }
@@ -350,7 +369,7 @@ def generate_all_sessions_csv(sessions_dict):
     output.write('\ufeff')
     writer = csv.writer(output)
     writer.writerow([
-        "Kategori", "Oturum", "Zaman", "Giris_Turu", "Ses_Dosyasi", "Soru", "Genisletilmis_Sorgu", "Karar",
+        "Kategori", "Oturum", "Zaman", "Giris_Turu", "Medya_Dosyasi", "Soru", "Genisletilmis_Sorgu", "Karar",
         "1_Kapi_Skoru", "Tau_Ret", "2_Kapi_Skoru", "Tau_Gen",
         "Dogrulayici", "LLM_Modeli", "Ham_Yanit", "Getirilen_Belge"
     ])
@@ -358,13 +377,19 @@ def generate_all_sessions_csv(sessions_dict):
         for item in sess.get("messages", []):
             res = item["result"]
             audio_p = item.get("audio_path", "")
-            in_type = "Sesli (Audio)" if audio_p else "Metin (Text)"
+            media_p = item.get("media_path", "")
+            if media_p:
+                in_type = "Gorsel/Video (Multimodal)"
+            elif audio_p:
+                in_type = "Sesli (Audio)"
+            else:
+                in_type = "Metin (Text)"
             writer.writerow([
                 sess.get("category", ""),
                 sess.get("title", ""),
                 item.get("timestamp", ""),
                 in_type,
-                audio_p,
+                media_p or audio_p,
                 item.get("query", ""),
                 res.get("expanded_query", ""),
                 res.get("decision", ""),
@@ -550,7 +575,7 @@ with st.sidebar:
             st.divider()
             if st.button(T["reset_kb_btn"], use_container_width=True):
                 for fname in os.listdir(KB_DIR):
-                    if fname not in ("sessions.json", "defense_history.json", "audio_queries"):
+                    if fname not in ("sessions.json", "defense_history.json", "audio_queries", "media_queries"):
                         os.remove(os.path.join(KB_DIR, fname))
                 del st.session_state["kb_initialized"]
                 st.rerun()
@@ -562,13 +587,13 @@ with st.sidebar:
             1 for s in st.session_state.sessions_data["sessions"].values()
             for m in s["messages"] if m.get("audio_path")
         )
-        verified_q = sum(
+        media_q_count = sum(
             1 for s in st.session_state.sessions_data["sessions"].values()
-            for m in s["messages"] if m["result"].get("decision") == "VERIFIED_ANSWER"
+            for m in s["messages"] if m.get("media_path")
         )
         m1, m2 = st.columns(2)
-        m1.metric("کل تست‌ها (صوتی)", f"{total_q} ({audio_q_count})")
-        m2.metric("تأییدشده", verified_q)
+        m1.metric("کل تست‌ها", total_q)
+        m2.metric("صوتی / تصویری", f"{audio_q_count} / {media_q_count}")
 
         st.divider()
         tau_ret = st.slider(T["tau_ret_label"], 0.0, 1.0, 0.42, 0.03, help=T["tau_ret_help"])
@@ -655,31 +680,26 @@ if st.session_state.get("just_trained"):
 
 st.divider()
 
-def transcribe_and_save_audio(audio_file_obj):
-    """ذخیره فایل صوتی روی دیسک برای روز دفاع و تبدیل آن به متن با Groq Whisper"""
+# --- توابع صدا، تصویر و ویدیو ---
+def transcribe_audio_bytes(audio_bytes, filename_ext="wav"):
     active_key = get_active_api_key()
     if not active_key:
         return None, None
-
     ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     short_uid = str(uuid.uuid4())[:6]
-    audio_filename = f"voice_{ts_tag}_{short_uid}.wav"
+    audio_filename = f"voice_{ts_tag}_{short_uid}.{filename_ext}"
     audio_path = os.path.join(AUDIO_DIR, audio_filename)
-
-    audio_bytes = audio_file_obj.getvalue()
     with open(audio_path, "wb") as f:
         f.write(audio_bytes)
 
     client = Groq(api_key=active_key)
-    whisper_models = ["whisper-large-v3-turbo", "whisper-large-v3"]
-    for wm in whisper_models:
+    for wm in ["whisper-large-v3-turbo", "whisper-large-v3"]:
         try:
-            with open(audio_path, "rb") as af:
-                transcription = client.audio.transcriptions.create(
-                    file=(audio_filename, af.read()),
-                    model=wm,
-                    response_format="text"
-                )
+            transcription = client.audio.transcriptions.create(
+                file=(audio_filename, audio_bytes),
+                model=wm,
+                response_format="text"
+            )
             text_out = str(transcription).strip()
             if text_out:
                 return text_out, audio_path
@@ -687,6 +707,148 @@ def transcribe_and_save_audio(audio_file_obj):
             continue
     return None, audio_path
 
+def extract_video_keyframes_base64(video_path, max_frames=4):
+    if not CV2_AVAILABLE:
+        return []
+    cap = cv2.VideoCapture(video_path)
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if total_frames <= 0:
+        cap.release()
+        return []
+    indices = [int(i * (total_frames - 1) / max(max_frames - 1, 1)) for i in range(max_frames)]
+    b64_frames = []
+    for idx in sorted(set(indices)):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ret, frame = cap.read()
+        if ret and frame is not None:
+            h, w = frame.shape[:2]
+            if w > 960:
+                scale = 960.0 / w
+                frame = cv2.resize(frame, (960, int(h * scale)))
+            ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+            if ok:
+                b64_frames.append(base64.b64encode(buf.tobytes()).decode("utf-8"))
+    cap.release()
+    return b64_frames
+
+def analyze_image_or_video(file_obj, user_prompt_text=""):
+    active_key = get_active_api_key()
+    if not active_key:
+        return {"decision": "ERROR", "final_answer": T["api_error"], "model_used": None}, None, "unknown"
+
+    orig_name = getattr(file_obj, "name", "upload.bin")
+    ext = orig_name.split(".")[-1].lower() if "." in orig_name else "bin"
+    ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
+    short_uid = str(uuid.uuid4())[:6]
+    saved_name = f"media_{ts_tag}_{short_uid}.{ext}"
+    saved_path = os.path.join(MEDIA_DIR, saved_name)
+    file_bytes = file_obj.getvalue()
+    with open(saved_path, "wb") as f:
+        f.write(file_bytes)
+
+    is_video = ext in ("mp4", "mov", "avi", "mkv", "webm")
+    media_kind = "video" if is_video else "image"
+
+    client = Groq(api_key=active_key)
+    live_vision_models = []
+    try:
+        m_list = [m.id for m in getattr(client.models.list(), "data", []) if getattr(m, "id", None)]
+        for vm in PREFERRED_VISION_MODELS:
+            if vm in m_list:
+                live_vision_models.append(vm)
+        for mid in m_list:
+            if ("vision" in mid.lower() or "llama-4" in mid.lower()) and mid not in live_vision_models:
+                live_vision_models.append(mid)
+    except Exception:
+        pass
+    if not live_vision_models:
+        live_vision_models = list(PREFERRED_VISION_MODELS)
+
+    lang_instruction = (
+        "پاسخ را کاملاً به زبان فارسی دری روان، دقیق و ساختارمند بنویس."
+        if selected_lang == "دری (فارسی)"
+        else "Yanıtı tamamen akıcı, net ve yapılandırılmış bir Türkçe ile yaz."
+    )
+
+    base_instruction = f"""تو یک تحلیل‌گر هوشمند چندوجهی (تصویر و ویدیو) و دستیار فنی/حقوقی هستی.
+{lang_instruction}
+این تصویر یا فریم‌های ویدیو را با دقت کامل بررسی کن:
+۱. **شرح دقیق آنچه در تصویر/ویدیو دیده می‌شود** (متن‌ها، کدها، خطاها، سند یا صحنه).
+۲. **تشخیص مشکل اصلی (Diagnosis):** اگر خطای نرم‌افزاری، مشکل فنی، ابهام قانونی یا ایرادی وجود دارد دقیقاً مشخص کن چیست.
+۳. **راه‌حل گام‌به‌گام و عملی (Solution):** راه‌حل دقیق و کاربردی برای رفع آن مشکل را ارائه بده.
+سؤال/توضیح کاربر: {user_prompt_text if user_prompt_text else 'لطفاً این فایل را بررسی کن و بگو مشکل و راه‌حل آن چیست.'}"""
+
+    content_blocks = [{"type": "text", "text": base_instruction}]
+
+    if is_video:
+        frames_b64 = extract_video_keyframes_base64(saved_path, max_frames=4)
+        # تلاش برای استخراج متن صدای داخل ویدیو
+        video_transcript = ""
+        try:
+            tr = client.audio.transcriptions.create(
+                file=(saved_name, file_bytes),
+                model="whisper-large-v3-turbo",
+                response_format="text"
+            )
+            video_transcript = str(tr).strip()
+        except Exception:
+            pass
+        if video_transcript:
+            content_blocks[0]["text"] += f"\n\nمتن گفتار داخل ویدیو (Audio Transcript): {video_transcript}"
+
+        if not frames_b64:
+            return {
+                "decision": "ERROR",
+                "final_answer": "❌ امکان استخراج فریم‌های ویدیو وجود نداشت (مطمئن شوید `opencv-python-headless` در requirements.txt نصب است).",
+                "model_used": None
+            }, saved_path, media_kind
+
+        for fb64 in frames_b64:
+            content_blocks.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{fb64}"}
+            })
+    else:
+        mime_type = f"image/{'jpeg' if ext in ('jpg', 'jpeg') else ext}"
+        img_b64 = base64.b64encode(file_bytes).decode("utf-8")
+        content_blocks.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:{mime_type};base64,{img_b64}"}
+        })
+
+    last_err = None
+    for vm in live_vision_models:
+        try:
+            resp = client.chat.completions.create(
+                model=vm,
+                messages=[{"role": "user", "content": content_blocks}],
+                temperature=0.2
+            )
+            ans = strip_thinking_tags(resp.choices[0].message.content or "")
+            if ans:
+                return {
+                    "decision": "MULTIMODAL_ANALYSIS",
+                    "final_answer": ans,
+                    "retrieved_doc": f"فایل چندوجهی ({media_kind}): {orig_name}",
+                    "ret_score": None,
+                    "draft_answer": ans,
+                    "gen_score": None,
+                    "nli_label": f"Vision ({media_kind})",
+                    "model_used": vm,
+                    "expanded_query": None
+                }, saved_path, media_kind
+        except Exception as e:
+            last_err = e
+            continue
+
+    return {
+        "decision": "ERROR",
+        "final_answer": f"{T['api_error']} ({last_err})",
+        "retrieved_doc": None, "ret_score": None, "draft_answer": None,
+        "gen_score": None, "nli_label": None, "model_used": None, "expanded_query": None
+    }, saved_path, media_kind
+
+# --- توابع بازیابی و دو دروازه متنی ---
 def tokenize_text(text):
     text = text.lower()
     text = re.sub(r'[^\w\s]', ' ', text)
@@ -830,12 +992,12 @@ def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
         else:
             lang_inst = "Sadece akıcı, nazik ve samimi bir Türkçe ile yanıt ver. Asla Arapça veya başka bir dil kullanma."
 
-        chat_prompt = f"""تو دستیار هوشمند «سیستم RAG حقوقی با خودداری دو مرحله‌ای» هستی.
+        chat_prompt = f"""تو دستیار هوشمند «سیستم RAG چندوجهی با خودداری دو مرحله‌ای» هستی.
 {lang_inst}
 اگر کاربر پرسید در چه مواردی می‌توانی همکاری کنی یا چه خدماتی داری، به‌صورت منظم و شماره‌گذاری‌شده توضیح بده که:
 ۱. پاسخ‌گویی دقیق به سؤالات حقوقی بر اساس منابع آموزش‌داده‌شده فعلی ({kb_files_desc})
-۲. پشتیبانی از پرسش متنی و صوتی (ضبط صدا به دری/فارسی یا ترکی و ذخیره در آرشیو دفاع)
-۳. جلوگیری هوشمند از دروغ و توهم (اگر پاسخی در قوانین نباشد، به‌جای حدس زدن با مکانیزم دو مرحله‌ای اطلاع می‌دهد)
+۲. پشتیبانی از پرسش متنی، صوتی (ضبط مستقیم صدا کنار دکمه ارسال)، تصویر و ویدیو (تشخیص مشکل و راه‌حل از روی اسکرین‌شات یا ویدیو)
+۳. جلوگیری هوشمند از دروغ و توهم با مکانیزم دو مرحله‌ای
 ۴. ثبت کامل تاریخچه آموزش و آزمایش‌ها برای ارائه و دفاع آکادمیک
 پیام کاربر: {query}"""
         chat_reply, active_model = call_chat_with_fallback(
@@ -1011,17 +1173,29 @@ def render_clean_turn(entry):
     t_gen_used = entry.get("tau_gen", tau_gen)
     ts = entry.get("timestamp", "")
     audio_path = entry.get("audio_path")
+    media_path = entry.get("media_path")
+    media_kind = entry.get("media_kind")
 
     with st.chat_message("user"):
         if audio_path and os.path.exists(audio_path):
             st.caption(T["audio_badge"])
             st.audio(audio_path)
+        if media_path and os.path.exists(media_path):
+            if media_kind == "video":
+                st.video(media_path)
+            else:
+                st.image(media_path, width=360)
         st.write(entry["query"])
         if ts:
             st.caption(f"🕒 {ts}")
 
     with st.chat_message("assistant"):
-        if res["decision"] == "CONVERSATIONAL_CHAT":
+        if res["decision"] == "MULTIMODAL_ANALYSIS":
+            st.info(T["media_badge"])
+            st.write(res["final_answer"])
+            if res.get("model_used"):
+                st.caption(f"🤖 Vision Model: `{res['model_used']}`")
+        elif res["decision"] == "CONVERSATIONAL_CHAT":
             st.info(T["conversational_badge"])
             st.write(res["final_answer"])
         elif res["decision"] == "VERIFIED_ANSWER":
@@ -1034,7 +1208,7 @@ def render_clean_turn(entry):
         else:
             st.error(T["abstain_2"])
 
-        if res["decision"] not in ("CONVERSATIONAL_CHAT", "ERROR"):
+        if res["decision"] not in ("CONVERSATIONAL_CHAT", "ERROR", "MULTIMODAL_ANALYSIS"):
             with st.expander(T["xray_expander"], expanded=False):
                 c1, c2, c3 = st.columns(3)
                 if res["ret_score"] is not None:
@@ -1054,46 +1228,84 @@ def render_clean_turn(entry):
 for past_entry in active_session["messages"]:
     render_clean_turn(past_entry)
 
-# --- بخش ورودی صوتی و متنی ---
+# --- نوار ورودی یکپارچه پایین صفحه (متن + میکروفون + عکس و ویدیو در یک ردیف) ---
 if "last_processed_audio_hash" not in st.session_state:
     st.session_state.last_processed_audio_hash = None
 
-audio_val = st.audio_input(T["audio_label"])
-text_query = st.chat_input(T["chat_placeholder"])
+chat_submission = st.chat_input(
+    T["chat_placeholder"],
+    accept_file="multiple",
+    file_type=["png", "jpg", "jpeg", "webp", "mp4", "mov", "avi", "mkv", "webm", "wav", "mp3", "m4a"],
+    accept_audio=True
+)
 
-final_query_to_run = None
-saved_audio_file_path = None
+if chat_submission:
+    user_text = ""
+    attached_files = []
+    attached_audio = None
 
-if audio_val is not None:
-    audio_hash = hash(audio_val.getvalue())
-    if audio_hash != st.session_state.last_processed_audio_hash:
-        st.session_state.last_processed_audio_hash = audio_hash
+    if isinstance(chat_submission, str):
+        user_text = chat_submission.strip()
+    else:
+        user_text = (getattr(chat_submission, "text", "") or "").strip()
+        attached_files = list(getattr(chat_submission, "files", []) or [])
+        attached_audio = getattr(chat_submission, "audio", None)
+
+    saved_audio_path = None
+    saved_media_path = None
+    saved_media_kind = None
+    result = None
+    display_query = user_text
+
+    # ۱. اگر صدا مستقیماً از دکمه میکروفون کنار Enter ضبط شده باشد
+    if attached_audio is not None:
         with st.spinner(T["spinner_audio"]):
-            transcribed_text, saved_audio_file_path = transcribe_and_save_audio(audio_val)
-        if transcribed_text:
-            final_query_to_run = transcribed_text
+            transcribed, saved_audio_path = transcribe_audio_bytes(attached_audio.getvalue(), "wav")
+        if transcribed:
+            display_query = f"{transcribed}" + (f" ({user_text})" if user_text else "")
+            with st.spinner(T["spinner_process"]):
+                result = run_two_stage_pipeline(display_query)
         else:
             st.error(T["audio_error"])
 
-if text_query:
-    final_query_to_run = text_query
+    # ۲. اگر عکس یا ویدیو از آیکون ضمیمه کنار Enter ارسال شده باشد
+    elif attached_files:
+        first_file = attached_files[0]
+        fname_lower = first_file.name.lower()
+        if fname_lower.endswith((".wav", ".mp3", ".m4a", ".ogg")):
+            with st.spinner(T["spinner_audio"]):
+                transcribed, saved_audio_path = transcribe_audio_bytes(first_file.getvalue(), fname_lower.split(".")[-1])
+            if transcribed:
+                display_query = transcribed
+                with st.spinner(T["spinner_process"]):
+                    result = run_two_stage_pipeline(display_query)
+            else:
+                st.error(T["audio_error"])
+        else:
+            display_query = user_text if user_text else f"تحلیل فایل: {first_file.name}"
+            with st.spinner(T["spinner_media"]):
+                result, saved_media_path, saved_media_kind = analyze_image_or_video(first_file, user_text)
 
-if final_query_to_run:
-    with st.spinner(T["spinner_process"]):
-        result = run_two_stage_pipeline(final_query_to_run)
+    # ۳. اگر فقط متن نوشته شده باشد
+    elif user_text:
+        with st.spinner(T["spinner_process"]):
+            result = run_two_stage_pipeline(user_text)
 
-    if len(active_session["messages"]) == 0:
-        prefix_icon = "🎙️ " if saved_audio_file_path else ""
-        active_session["title"] = prefix_icon + final_query_to_run[:28] + ("..." if len(final_query_to_run) > 28 else "")
+    if result is not None:
+        if len(active_session["messages"]) == 0:
+            icon = "🎬 " if saved_media_kind == "video" else ("🖼️ " if saved_media_kind == "image" else ("🎙️ " if saved_audio_path else ""))
+            active_session["title"] = icon + display_query[:28] + ("..." if len(display_query) > 28 else "")
 
-    new_entry = {
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "query": final_query_to_run,
-        "audio_path": saved_audio_file_path,
-        "tau_ret": tau_ret,
-        "tau_gen": tau_gen,
-        "result": result
-    }
-    active_session["messages"].append(new_entry)
-    save_sessions_data(st.session_state.sessions_data)
-    st.rerun()
+        new_entry = {
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "query": display_query,
+            "audio_path": saved_audio_path,
+            "media_path": saved_media_path,
+            "media_kind": saved_media_kind,
+            "tau_ret": tau_ret,
+            "tau_gen": tau_gen,
+            "result": result
+        }
+        active_session["messages"].append(new_entry)
+        save_sessions_data(st.session_state.sessions_data)
+        st.rerun()
