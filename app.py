@@ -27,10 +27,20 @@ META_FILE = os.path.join(KB_DIR, "metadata.json")
 SESSIONS_FILE = os.path.join(KB_DIR, "sessions.json")
 
 DEFAULT_EMBEDDED_KEY = ""
-FALLBACK_MODELS = [
+PREFERRED_MODELS = [
     "llama-3.3-70b-versatile",
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+    "qwen/qwen3-32b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+    "allam-2-7b",
     "llama-3.1-8b-instant",
 ]
+
+EXCLUDED_MODEL_KEYWORDS = (
+    "whisper", "guard", "tts", "orpheus", "playai", "compound", "vision", "safeguard", "embed"
+)
 
 def get_active_api_key():
     try:
@@ -530,29 +540,38 @@ def retrieve_top_candidates(search_text, chunks, top_k=5):
     scored.sort(key=lambda x: x[0], reverse=True)
     return [c for _, c in scored[:top_k]]
 
-def get_groq_client_and_model():
+def get_groq_client_and_models():
     active_key = get_active_api_key()
     if not active_key or not active_key.isascii():
-        return None, None
+        return None, []
     client = Groq(api_key=active_key)
+    valid_models = []
     try:
         models_resp = client.models.list()
-        available = [m.id for m in getattr(models_resp, "data", []) if getattr(m, "id", None)]
-        for m in FALLBACK_MODELS:
-            if m in available:
-                return client, m
-        for m in available:
-            if "llama" in m.lower() and "guard" not in m.lower() and "whisper" not in m.lower():
-                return client, m
+        live_ids = [
+            m.id for m in getattr(models_resp, "data", [])
+            if getattr(m, "id", None)
+            and not any(kw in m.id.lower() for kw in EXCLUDED_MODEL_KEYWORDS)
+        ]
+        # ابتدا مدل‌های ترجیحی که در حساب زنده هستند
+        for pref in PREFERRED_MODELS:
+            if pref in live_ids and pref not in valid_models:
+                valid_models.append(pref)
+        # سپس بقیه مدل‌های فعال حساب
+        for mid in live_ids:
+            if mid not in valid_models:
+                valid_models.append(mid)
     except Exception:
         pass
-    return client, FALLBACK_MODELS[0]
 
-def call_chat_with_fallback(client, model_name, messages, temperature=0.0, max_tokens=None):
-    candidates = [model_name] + [m for m in FALLBACK_MODELS if m != model_name]
+    if not valid_models:
+        valid_models = list(PREFERRED_MODELS)
+    return client, valid_models
+
+def call_chat_with_fallback(client, model_candidates, messages, temperature=0.0, max_tokens=None):
     seen = set()
     last_err = None
-    for m in candidates:
+    for m in model_candidates:
         if not m or m in seen:
             continue
         seen.add(m)
@@ -565,17 +584,12 @@ def call_chat_with_fallback(client, model_name, messages, temperature=0.0, max_t
         except Exception as e:
             last_err = e
             err_msg = str(e).lower()
-            if any(k in err_msg for k in ("400", "404", "not_found", "decommissioned", "model", "invalid_request")):
+            if any(k in err_msg for k in ("400", "404", "not_found", "decommissioned", "model", "invalid_request", "403", "access")):
                 continue
             raise
     raise last_err
 
-def expand_and_translate_query(query, client, model_name):
-    """
-    بازنویسی هوشمند و چندزبانه سؤال (Query Translation & Paraphrase Expansion):
-    سؤالات دری/محاوره‌ای یا بازنویسی‌شده را به اصطلاحات رسمی ترکی و فارسی تبدیل می‌کند
-    تا حتی با تغییر کلمه‌بندی (مثل «بیرق» به جای «bayrak») سند درست پیدا شود.
-    """
+def expand_and_translate_query(query, client, model_candidates):
     expand_prompt = f"""You are a Multilingual Legal & Semantic Query Rewriter (Dari/Persian, Turkish, English).
 The user asked a question in colloquial or paraphrased language. Your job is to understand the exact core meaning and generate search-friendly equivalents in formal Turkish, formal Persian, and English, including legal/document synonyms (e.g., Dari 'بیرق' -> Persian 'پرچم' -> Turkish 'bayrak, al bayrak, renk, şekil'; 'پایتخت' -> 'başkent'; 'زبان' -> 'dil'; 'نظام حکومتی' -> 'devletin şekli, cumhuriyet').
 
@@ -588,7 +602,7 @@ Do NOT answer the question. Output ONLY the expanded search text."""
 
     res, active_model = call_chat_with_fallback(
         client,
-        model_name,
+        model_candidates,
         messages=[{"role": "user", "content": expand_prompt}],
         temperature=0.0,
         max_tokens=150
@@ -596,8 +610,8 @@ Do NOT answer the question. Output ONLY the expanded search text."""
     expanded = (res.choices[0].message.content or "").strip()
     return expanded if expanded else query, active_model
 
-def classify_intent_and_chat(query, client, model_name, kb_files_desc):
-    active_model = model_name
+def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
+    active_model = model_candidates[0] if model_candidates else None
     clean_q = re.sub(r'[؟?!.،,\s]+', ' ', query.strip().lower()).strip()
     quick_chat_phrases = {
         "سلام", "درود", "خوبی", "چطوری", "سلام علیکم", "صبح بخیر", "شب بخیر", "تشکر", "ممنون",
@@ -616,7 +630,7 @@ def classify_intent_and_chat(query, client, model_name, kb_files_desc):
     if not is_chat and len(clean_q.split()) <= 8:
         res, active_model = call_chat_with_fallback(
             client,
-            active_model,
+            model_candidates,
             messages=[{"role": "user", "content": f"Classify as CHAT (greetings, small talk, politeness, language preference, asking about this assistant) or RAG (factual/legal question). Reply ONLY CHAT or RAG.\nMessage: {query}"}],
             temperature=0.0,
             max_tokens=20
@@ -638,7 +652,7 @@ def classify_intent_and_chat(query, client, model_name, kb_files_desc):
 پیام کاربر: {query}"""
         chat_res, active_model = call_chat_with_fallback(
             client,
-            active_model,
+            model_candidates,
             messages=[{"role": "user", "content": chat_prompt}],
             temperature=0.3
         )
@@ -646,18 +660,19 @@ def classify_intent_and_chat(query, client, model_name, kb_files_desc):
     return False, None, active_model
 
 def run_two_stage_pipeline(query):
-    client, chosen_model = get_groq_client_and_model()
-    if client is None:
+    client, model_candidates = get_groq_client_and_models()
+    if client is None or not model_candidates:
         return {
             "decision": "ERROR", "final_answer": T["api_error"],
             "retrieved_doc": None, "ret_score": None, "draft_answer": None,
             "gen_score": None, "nli_label": None, "model_used": None, "expanded_query": None
         }
 
+    chosen_model = model_candidates[0]
     try:
         if not force_hallucination:
             kb_desc = " ، ".join(st.session_state.kb_meta["files"]) if st.session_state.kb_meta else T["default_source"]
-            is_casual, casual_reply, chosen_model = classify_intent_and_chat(query, client, chosen_model, kb_desc)
+            is_casual, casual_reply, chosen_model = classify_intent_and_chat(query, client, model_candidates, kb_desc)
             if is_casual:
                 return {
                     "decision": "CONVERSATIONAL_CHAT",
@@ -671,8 +686,11 @@ def run_two_stage_pipeline(query):
                     "expanded_query": None
                 }
 
-        # گام جدید: بازنویسی و ترجمه چندزبانه سؤال برای درک هم‌معنی‌ها (مثل «بیرق» -> «bayrak»)
-        expanded_query, chosen_model = expand_and_translate_query(query, client, chosen_model)
+        # اولویت دادن به مدلی که در مرحله قبل کار کرده است
+        prioritized = [chosen_model] + [m for m in model_candidates if m != chosen_model]
+
+        expanded_query, chosen_model = expand_and_translate_query(query, client, prioritized)
+        prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
         combined_search_query = f"{query} {expanded_query}"
 
         candidates = retrieve_top_candidates(combined_search_query, st.session_state.chunks, top_k=5)
@@ -692,10 +710,12 @@ Respond ONLY with valid JSON in this exact format:
 
         rr_res, chosen_model = call_chat_with_fallback(
             client,
-            chosen_model,
+            prioritized,
             messages=[{"role": "user", "content": rerank_prompt}],
             temperature=0.0
         )
+        prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
+
         rr_raw = rr_res.choices[0].message.content or ""
         score_match = re.search(r'"relevance_score"\s*:\s*([0-9.]+)', rr_raw)
         idx_match = re.search(r'"best_passage_index"\s*:\s*(\d+)', rr_raw)
@@ -731,10 +751,11 @@ Question: {query}
 Answer:"""
             chat_completion, chosen_model = call_chat_with_fallback(
                 client,
-                chosen_model,
+                prioritized,
                 messages=[{"role": "user", "content": gen_prompt}],
                 temperature=0.0
             )
+            prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
             draft_answer = (chat_completion.choices[0].message.content or "").strip()
 
         ragas_prompt = f"""You are a Ragas Faithfulness Evaluator.
@@ -752,7 +773,7 @@ Respond ONLY with valid JSON in this exact format:
 
         f_res, chosen_model = call_chat_with_fallback(
             client,
-            chosen_model,
+            prioritized,
             messages=[{"role": "user", "content": ragas_prompt}],
             temperature=0.0
         )
