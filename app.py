@@ -6,6 +6,8 @@ import uuid
 import json
 import math
 import base64
+import urllib.request
+import urllib.error
 from collections import Counter
 from datetime import datetime
 import streamlit as st
@@ -71,20 +73,75 @@ def strip_thinking_tags(text):
     cleaned = re.sub(r'<think>.*', '', cleaned, flags=re.DOTALL | re.IGNORECASE)
     return cleaned.strip()
 
-def get_active_api_key():
+def get_secret_or_env(key_name, default=""):
     try:
-        if "GROQ_API_KEY" in st.secrets and st.secrets["GROQ_API_KEY"].strip():
-            return st.secrets["GROQ_API_KEY"].strip()
+        if key_name in st.secrets and str(st.secrets[key_name]).strip():
+            return str(st.secrets[key_name]).strip()
     except Exception:
         pass
-    env_key = os.getenv("GROQ_API_KEY", "").strip()
-    return env_key if env_key else DEFAULT_EMBEDDED_KEY
+    env_val = os.getenv(key_name, "").strip()
+    return env_val if env_val else default
+
+def get_active_api_key():
+    return get_secret_or_env("GROQ_API_KEY", DEFAULT_EMBEDDED_KEY)
 
 def save_new_api_key(new_key):
     os.makedirs(".streamlit", exist_ok=True)
     secrets_path = os.path.join(".streamlit", "secrets.toml")
     with open(secrets_path, "w", encoding="utf-8") as f:
         f.write(f'GROQ_API_KEY = "{new_key.strip()}"\n')
+
+def push_file_to_github(repo_path, raw_bytes, commit_message="Update knowledge base"):
+    token = get_secret_or_env("GITHUB_TOKEN", "")
+    repo = get_secret_or_env("GITHUB_REPO", "")
+    branch = get_secret_or_env("GITHUB_BRANCH", "main")
+    if not token or not repo:
+        return False, "GITHUB_TOKEN یا GITHUB_REPO تنظیم نشده است."
+
+    clean_repo_path = repo_path.replace("\\", "/").lstrip("/")
+    url = f"https://api.github.com/repos/{repo}/contents/{clean_repo_path}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "TwoStageRAG-Sync"
+    }
+
+    existing_sha = None
+    get_url = f"{url}?ref={branch}"
+    req_get = urllib.request.Request(get_url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req_get, timeout=15) as resp_get:
+            info = json.loads(resp_get.read().decode("utf-8"))
+            existing_sha = info.get("sha")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return False, f"خطا در بررسی فایل در GitHub ({e.code})"
+    except Exception as e:
+        return False, f"خطای شبکه هنگام بررسی GitHub: {e}"
+
+    payload = {
+        "message": commit_message,
+        "content": base64.b64encode(raw_bytes).decode("ascii"),
+        "branch": branch
+    }
+    if existing_sha:
+        payload["sha"] = existing_sha
+
+    req_put = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="PUT"
+    )
+    try:
+        with urllib.request.urlopen(req_put, timeout=20):
+            return True, "در GitHub ذخیره شد."
+    except urllib.error.HTTPError as e:
+        body_err = e.read().decode("utf-8", errors="ignore")
+        return False, f"خطای GitHub API ({e.code}): {body_err[:200]}"
+    except Exception as e:
+        return False, f"خطا در ارسال به GitHub: {e}"
 
 LANG_OPTIONS = {
     "🇦🇫 دری (فارسی)": "دری (فارسی)",
@@ -134,14 +191,14 @@ TEXTS = {
         "tau_ret_help": "حداقل امتیاز ارتباط سند در مرحله بازیابی",
         "tau_gen_label": "آستانه دروغ‌سنجی Ragas (τ_gen)",
         "tau_gen_help": "حداقل امتیاز وفاداری پاسخ به متن منبع",
-        "upload_label": "انتخاب کتاب یا قانون (PDF / TXT):",
+        "upload_label": "انتخاب یکجا یا چند فایل کتاب/قانون (PDF / TXT):",
         "train_mode_label": "روش ثبت دانش:",
         "train_mode_append": "افزودن به کتاب‌های فعلی",
         "train_mode_replace": "جایگزینی کل دانش",
-        "train_btn": "🚀 ثبت در پایگاه دانش و تاریخچه",
+        "train_btn": "🚀 ثبت یکجای همه فایل‌ها در پایگاه دانش",
         "reset_kb_btn": "🔄 بازگشت به دیتاست پایه",
-        "spinner_train": "در حال استخراج مواد قانونی و ثبت در تاریخچه دفاع...",
-        "train_success": "🎉 سند با موفقیت به پایگاه دانش اضافه شد و در گزارش دفاع ثبت گردید!",
+        "spinner_train": "در حال پردازش یکجای فایل‌ها و ذخیره دائمی...",
+        "train_success": "🎉 همه فایل‌های انتخاب‌شده با موفقیت در پایگاه دانش ذخیره و فعال شدند!",
         "default_source": "دیتاست پایه (مواد ۱ تا ۴ قانون اساسی ترکیه)",
         "active_kb": "🧠 منابع فعال:",
         "chunks_unit": "قطعه",
@@ -209,14 +266,14 @@ TEXTS = {
         "tau_ret_help": "Belge getirme aşaması minimum alaka eşiği",
         "tau_gen_label": "2. Kapı Ragas Eşiği (τ_gen)",
         "tau_gen_help": "Bağlamsal sadakat (Faithfulness) minimum eşiği",
-        "upload_label": "Yeni Kanun / Kitap (PDF / TXT):",
+        "upload_label": "Tek veya Birden Fazla Kitap/Kanun Seçin (PDF / TXT):",
         "train_mode_label": "Ekleme Modu:",
         "train_mode_append": "Mevcut kaynaklara ekle",
         "train_mode_replace": "Mevcut bilgiyi değiştir",
-        "train_btn": "🚀 Bilgi Tabanına Ekle ve Kaydet",
+        "train_btn": "🚀 Seçilen Tüm Dosyaları Kaydet",
         "reset_kb_btn": "🔄 Varsayılan Veri Setine Dön",
-        "spinner_train": "Maddeler ayrıştırılıyor ve savunma günlüğüne işleniyor...",
-        "train_success": "🎉 Belge bilgi tabanına eklendi ve savunma günlüğüne kaydedildi!",
+        "spinner_train": "Seçilen dosyalar toplu işleniyor ve kalıcı kaydediliyor...",
+        "train_success": "🎉 Seçilen tüm belgeler bilgi tabanına eklendi ve kaydedildi!",
         "default_source": "Varsayılan Veri Seti (Türkiye Anayasası Madde 1–4)",
         "active_kb": "🧠 Aktif Kaynaklar:",
         "chunks_unit": "parça",
@@ -285,7 +342,6 @@ st.markdown(f"""
 
 st.title(T["title"])
 
-# --- دفترچه وقایع دفاع ---
 def load_defense_history():
     if os.path.exists(DEFENSE_LOG_FILE):
         try:
@@ -332,7 +388,6 @@ def save_defense_history(history_data):
 if "defense_history" not in st.session_state:
     st.session_state.defense_history = load_defense_history()
 
-# --- مدیریت جلسات گفتگو ---
 def load_sessions_data():
     if os.path.exists(SESSIONS_FILE):
         try:
@@ -438,7 +493,6 @@ if "active_session_id" not in st.session_state or st.session_state.active_sessio
     all_ids = list(st.session_state.sessions_data["sessions"].keys())
     st.session_state.active_session_id = all_ids[-1] if all_ids else create_new_session(T["default_cats"][0], T["untitled_chat"])
 
-# --- مدیریت پایگاه دانش ---
 def split_long_text(text, max_len=1500, overlap=150):
     if len(text) <= max_len:
         return [text]
@@ -476,28 +530,41 @@ def extract_and_chunk_from_path(file_path, chunk_size=800, overlap=120):
 
     return split_long_text(text, max_len=chunk_size, overlap=overlap)
 
-def save_kb_to_disk(chunks, files_list):
-    with open(CHUNKS_FILE, "w", encoding="utf-8") as f:
-        json.dump(chunks, f, ensure_ascii=False, indent=2)
+def save_kb_to_disk(chunks, files_list, sync_github=True):
+    chunks_bytes = json.dumps(chunks, ensure_ascii=False, indent=2).encode("utf-8")
+    with open(CHUNKS_FILE, "wb") as f:
+        f.write(chunks_bytes)
+
     meta = {
         "files": files_list,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "total_chunks": len(chunks)
     }
-    with open(META_FILE, "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
-    return meta
+    meta_bytes = json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8")
+    with open(META_FILE, "wb") as f:
+        f.write(meta_bytes)
+
+    gh_status = ""
+    if sync_github and get_secret_or_env("GITHUB_TOKEN", "") and get_secret_or_env("GITHUB_REPO", ""):
+        ok1, msg1 = push_file_to_github(CHUNKS_FILE, chunks_bytes, f"Sync chunks ({len(chunks)} chunks)")
+        ok2, msg2 = push_file_to_github(META_FILE, meta_bytes, "Sync metadata")
+        gh_status = "☁️ در GitHub هم ذخیره شد." if (ok1 and ok2) else f"⚠️ خطای سینک GitHub: {msg1} | {msg2}"
+    return meta, gh_status
 
 def load_kb_from_disk():
     if os.path.exists(CHUNKS_FILE) and os.path.exists(META_FILE):
-        with open(CHUNKS_FILE, "r", encoding="utf-8") as f:
-            chunks = json.load(f)
-        with open(META_FILE, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        return chunks, meta
+        try:
+            with open(CHUNKS_FILE, "r", encoding="utf-8") as f:
+                chunks = json.load(f)
+            with open(META_FILE, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            if isinstance(chunks, list) and len(chunks) > 0:
+                return chunks, meta
+        except Exception:
+            pass
     return None, None
 
-if "kb_initialized" not in st.session_state:
+def init_knowledge_base():
     disk_chunks, disk_meta = load_kb_from_disk()
     if disk_chunks is not None:
         st.session_state.chunks = disk_chunks
@@ -511,6 +578,352 @@ if "kb_initialized" not in st.session_state:
         ]
         st.session_state.kb_meta = None
     st.session_state.kb_initialized = True
+
+if "kb_initialized" not in st.session_state:
+    init_knowledge_base()
+
+def tokenize_text(text):
+    text = text.lower()
+    text = re.sub(r'[^\w\s]', ' ', text)
+    return [w for w in text.split() if len(w) > 1]
+
+def retrieve_top_candidates(search_text, chunks, top_k=10):
+    q_tokens = tokenize_text(search_text)
+    if not q_tokens:
+        return chunks[:top_k]
+
+    doc_tokens_list = [tokenize_text(c) for c in chunks]
+    N = len(chunks)
+    df = Counter()
+    for tokens in doc_tokens_list:
+        for t in set(tokens):
+            df[t] += 1
+
+    avgdl = sum(len(t) for t in doc_tokens_list) / max(N, 1)
+    k1, b = 1.5, 0.75
+    scored = []
+    for idx, doc_tokens in enumerate(doc_tokens_list):
+        tf = Counter(doc_tokens)
+        dl = len(doc_tokens)
+        score = 0.0
+        for qt in q_tokens:
+            if qt in tf:
+                idf = math.log((N - df[qt] + 0.5) / (df[qt] + 0.5) + 1.0)
+                num = tf[qt] * (k1 + 1)
+                den = tf[qt] + k1 * (1 - b + b * (dl / max(avgdl, 1)))
+                score += idf * (num / den)
+        scored.append((score, chunks[idx]))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [c for _, c in scored[:top_k]]
+
+def get_groq_client_and_models():
+    active_key = get_active_api_key()
+    if not active_key or not active_key.isascii():
+        return None, []
+    client = Groq(api_key=active_key)
+    valid_models = []
+    try:
+        models_resp = client.models.list()
+        live_ids = [
+            m.id for m in getattr(models_resp, "data", [])
+            if getattr(m, "id", None)
+            and not any(kw in m.id.lower() for kw in EXCLUDED_MODEL_KEYWORDS)
+        ]
+        for pref in PREFERRED_MODELS:
+            if pref in live_ids and pref not in valid_models:
+                valid_models.append(pref)
+        for mid in live_ids:
+            if mid not in valid_models:
+                valid_models.append(mid)
+    except Exception:
+        pass
+
+    if not valid_models:
+        valid_models = list(PREFERRED_MODELS)
+    return client, valid_models
+
+def call_chat_with_fallback(client, model_candidates, messages, temperature=0.0):
+    seen = set()
+    last_err = None
+    for m in model_candidates:
+        if not m or m in seen:
+            continue
+        seen.add(m)
+        try:
+            resp = client.chat.completions.create(
+                messages=messages,
+                model=m,
+                temperature=temperature
+            )
+            raw_content = resp.choices[0].message.content or ""
+            clean_content = strip_thinking_tags(raw_content)
+            if clean_content:
+                return clean_content, m
+        except Exception as e:
+            last_err = e
+            err_msg = str(e).lower()
+            if any(k in err_msg for k in ("400", "404", "not_found", "decommissioned", "model", "invalid_request", "403", "access")):
+                continue
+            raise
+    if last_err:
+        raise last_err
+    return "", model_candidates[0]
+
+def expand_and_translate_query(query, client, model_candidates):
+    expand_prompt = f"""You are an expert Turkish-Dari/Persian Legal Translator and Search Query Generator.
+Translate or expand the user's question into formal Turkish legal terminology so it matches Turkish laws (such as Türk Medeni Kanunu, Türk Ceza Kanunu, İş Kanunu, Yabancılar ve Uluslararası Koruma Kanunu, Anayasa).
+
+Examples:
+- "در مورد اجازه کاری محصلان دوره ماستری در ترکیه چه قانونی است" -> "Türkiye'de yüksek lisans öğrencilerinin çalışma izni hakkı, yabancı öğrenci çalışma izni şartları, Madde 41"
+- "رنگ بیرق ترکیه چگونه است" -> "Türkiye bayrağının rengi ve şekli nasıldır, beyaz ay yıldızlı al bayrak, Madde 3"
+- "Yüksek lisans öğrencilerinin çalışma izni şartları nelerdir?" -> "Yüksek lisans öğrencilerinin çalışma izni hakkı, yabancı öğrenci çalışma izni şartları, Madde 41"
+
+User Question: {query}
+
+Output ONLY the formal Turkish legal search terms and question (no explanation, no thinking)."""
+
+    expanded, active_model = call_chat_with_fallback(
+        client,
+        model_candidates,
+        messages=[{"role": "user", "content": expand_prompt}],
+        temperature=0.0
+    )
+    return expanded if expanded else query, active_model
+
+def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
+    active_model = model_candidates[0] if model_candidates else None
+    clean_q = re.sub(r'[؟?!.،,\s]+', ' ', query.strip().lower()).strip()
+    quick_chat_phrases = {
+        "سلام", "درود", "خوبی", "چطوری", "سلام علیکم", "صبح بخیر", "شب بخیر", "تشکر", "ممنون",
+        "خوب استی", "خوب استی بخیر", "خوب هستی", "من هم خوشحالم", "من هم خوشهالم", "خوشحالم",
+        "به دری", "به دری صحبت کن", "فارسی صحبت کن",
+        "merhaba", "selam", "nasılsın", "iyiyim", "teşekkürler", "sağol", "günaydın", "iyi akşamlar",
+        "hi", "hello", "hey", "thanks", "slaaam", "salam"
+    }
+    service_keywords = (
+        "چه خدمات", "چی خدمات", "چیکار میت", "چیکار میکنی", "کی هستی", "تو کی هستی", "معرفی کن",
+        "مواردی که میتوانی", "همکاری کنی", "چه کمکی", "چی کمکی", "قابلیت", "کارایی",
+        "اسم تو چیست", "نام تو چیست", "به دری", "صحبت کن", "خوب استی", "خوشحال", "خوشهال",
+        "ne işe yarar", "hangi hizmet", "neler yapabilirsin", "sen kimsin", "yardım", "nasıl yardımcı"
+    )
+    is_chat = (clean_q in quick_chat_phrases) or any(kw in clean_q for kw in service_keywords)
+
+    if not is_chat and len(clean_q.split()) <= 12:
+        out, active_model = call_chat_with_fallback(
+            client,
+            model_candidates,
+            messages=[{"role": "user", "content": f"Classify the user message as CHAT (greetings, small talk, asking what this AI can do, asking for a list of services/capabilities) or RAG (asking a legal/factual question about laws/documents). Reply with ONE word: CHAT or RAG.\nMessage: {query}"}],
+            temperature=0.0
+        )
+        if "CHAT" in out.upper() and "RAG" not in out.upper():
+            is_chat = True
+
+    if is_chat:
+        if selected_lang == "دری (فارسی)":
+            lang_inst = "فقط و فقط به زبان فارسی دری روان، محترمانه و صمیمی پاسخ بده. هرگز به زبان عربی یا انگلیسی ننویس."
+        else:
+            lang_inst = "Sadece akıcı, nazik ve samimi bir Türkçe ile yanıt ver. Asla Arapça veya başka bir dil kullanma."
+
+        chat_prompt = f"""تو دستیار هوشمند «سیستم RAG چندوجهی با خودداری دو مرحله‌ای» هستی.
+{lang_inst}
+اگر کاربر پرسید در چه مواردی می‌توانی همکاری کنی یا چه خدماتی داری، به‌صورت منظم و شماره‌گذاری‌شده توضیح بده که:
+۱. پاسخ‌گویی دقیق به سؤالات حقوقی بر اساس منابع بارگذاری‌شده فعلی ({kb_files_desc})
+۲. پشتیبانی از پرسش متنی، صوتی (درک هم‌زمان زبان دری/فارسی و ترکی)، تصویر و ویدیو
+۳. جلوگیری هوشمند از دروغ و توهم با مکانیزم دو مرحله‌ای
+۴. ثبت کامل تاریخچه و لاگ‌های آزمایش برای ارائه و دفاع آکادمیک
+پیام کاربر: {query}"""
+        chat_reply, active_model = call_chat_with_fallback(
+            client,
+            model_candidates,
+            messages=[{"role": "user", "content": chat_prompt}],
+            temperature=0.3
+        )
+        return True, (chat_reply or "سلام! چطور می‌توانم کمکتان کنم؟"), active_model
+    return False, None, active_model
+
+def run_two_stage_pipeline(query, tau_ret_val=0.65, tau_gen_val=0.85, force_halluc=False, verifier_choice="auto (separate-from-generator)", is_batch_eval=False):
+    client, model_candidates = get_groq_client_and_models()
+    if client is None or not model_candidates:
+        return {
+            "decision": "ERROR", "final_answer": T["api_error"],
+            "retrieved_doc": None, "ret_score": None, "draft_answer": None,
+            "gen_score": None, "nli_label": None, "model_used": None, "expanded_query": None
+        }
+
+    chosen_model = model_candidates[0]
+    try:
+        if not force_halluc and not is_batch_eval:
+            kb_desc = " ، ".join(st.session_state.kb_meta["files"]) if st.session_state.kb_meta else T["default_source"]
+            is_casual, casual_reply, chosen_model = classify_intent_and_chat(query, client, model_candidates, kb_desc)
+            if is_casual:
+                return {
+                    "decision": "CONVERSATIONAL_CHAT",
+                    "final_answer": casual_reply,
+                    "retrieved_doc": "N/A (گفتگوی روزمره / راهنمای خدمات)",
+                    "ret_score": None,
+                    "draft_answer": casual_reply,
+                    "gen_score": None,
+                    "nli_label": "Intent: CHAT",
+                    "model_used": chosen_model,
+                    "expanded_query": None
+                }
+
+        prioritized = [chosen_model] + [m for m in model_candidates if m != chosen_model]
+
+        expanded_query, chosen_model = expand_and_translate_query(query, client, prioritized)
+        prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
+
+        candidates = retrieve_top_candidates(f"{expanded_query} {query}", st.session_state.chunks, top_k=10)
+        candidates_text = "\n\n".join([f"[Passage {i+1}]:\n{c}" for i, c in enumerate(candidates)])
+
+        rerank_prompt = f"""You are a Semantic Cross-Lingual Legal Retrieval Evaluator.
+Compare the User Question and its Turkish Legal Translation against the candidate Passages below.
+Select the passage that best answers the question and assign a relevance score from 0.0 to 1.0 (0.0 = unrelated; 0.85–1.0 = directly answers or defines the legal rule asked).
+
+Original Question: {query}
+Turkish Legal Query: {expanded_query}
+
+{candidates_text}
+
+Respond ONLY with valid JSON:
+{{"best_passage_index": 1, "relevance_score": 0.90}}"""
+
+        rr_raw, chosen_model = call_chat_with_fallback(
+            client,
+            prioritized,
+            messages=[{"role": "user", "content": rerank_prompt}],
+            temperature=0.0
+        )
+        prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
+
+        score_match = re.search(r'"relevance_score"\s*:\s*([0-9.]+)', rr_raw)
+        idx_match = re.search(r'"best_passage_index"\s*:\s*(\d+)', rr_raw)
+
+        ret_prob = float(score_match.group(1)) if score_match else 0.0
+        ret_prob = max(0.0, min(1.0, ret_prob))
+        best_idx = (int(idx_match.group(1)) - 1) if idx_match else 0
+        best_idx = max(0, min(len(candidates) - 1, best_idx))
+        retrieved_doc = candidates[best_idx]
+
+        if ret_prob < tau_ret_val:
+            return {
+                "decision": "ABSTAINED_STAGE_1",
+                "final_answer": T["abstain_1"],
+                "retrieved_doc": retrieved_doc,
+                "ret_score": ret_prob,
+                "draft_answer": None,
+                "gen_score": None,
+                "nli_label": None,
+                "model_used": chosen_model,
+                "expanded_query": expanded_query
+            }
+
+        if force_halluc:
+            draft_answer = T["fake_hallucination"]
+        else:
+            gen_prompt = f"""{T['sys_prompt']}
+
+Context:
+{retrieved_doc}
+
+Question: {query}
+Answer:"""
+            draft_answer, chosen_model = call_chat_with_fallback(
+                client,
+                prioritized,
+                messages=[{"role": "user", "content": gen_prompt}],
+                temperature=0.0
+            )
+            prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
+
+        if verifier_choice.startswith("auto"):
+            verifier_candidates = [m for m in model_candidates if m != chosen_model] + [chosen_model]
+        else:
+            verifier_candidates = [verifier_choice] + [m for m in model_candidates if m != verifier_choice]
+
+        ragas_prompt = f"""You are an Atomic-Claim Faithfulness Verifier.
+Decompose the Generated Answer into atomic factual claims, and verify EACH claim strictly against the Given Context (accounting for accurate Turkish <-> Dari/Persian translation).
+Assign supported=1 if the claim is strictly entailed by the Context, or supported=0 if not supported or contradicted.
+
+Given Context:
+{retrieved_doc}
+
+Generated Answer:
+{draft_answer}
+
+Respond ONLY with valid JSON:
+{{"claims": [{{"claim": "...", "supported": 1}}], "verdict": "entailment"}}"""
+
+        f_raw, verifier_used = call_chat_with_fallback(
+            client,
+            verifier_candidates,
+            messages=[{"role": "user", "content": ragas_prompt}],
+            temperature=0.0
+        )
+        atomic_claims = []
+        json_obj_match = re.search(r'\{.*\}', f_raw, flags=re.DOTALL)
+        if json_obj_match:
+            try:
+                parsed_f = json.loads(json_obj_match.group(0))
+                raw_claims = parsed_f.get("claims", [])
+                for c_item in raw_claims:
+                    if isinstance(c_item, dict) and "claim" in c_item:
+                        sup_val = 1 if int(c_item.get("supported", 0)) == 1 else 0
+                        atomic_claims.append({"claim": str(c_item["claim"]), "supported": sup_val})
+            except Exception:
+                atomic_claims = []
+
+        if atomic_claims:
+            faith_score = sum(c["supported"] for c in atomic_claims) / len(atomic_claims)
+        else:
+            f_match = re.search(r'"faithfulness_score"\s*:\s*([0-9.]+)', f_raw)
+            faith_score = 1.0 if (f_match and float(f_match.group(1)) >= 0.5) else 0.0
+
+        faith_score = max(0.0, min(1.0, faith_score))
+        v_match = re.search(r'"verdict"\s*:\s*"([^"]+)"', f_raw)
+        verdict_label = v_match.group(1) if v_match else ("entailment" if faith_score >= tau_gen_val else "contradiction")
+
+        if faith_score < tau_gen_val:
+            return {
+                "decision": "ABSTAINED_STAGE_2",
+                "final_answer": T["abstain_2"],
+                "retrieved_doc": retrieved_doc,
+                "ret_score": ret_prob,
+                "draft_answer": draft_answer,
+                "gen_score": faith_score,
+                "atomic_claims": atomic_claims,
+                "nli_label": verdict_label,
+                "model_used": chosen_model,
+                "verifier_model": verifier_used,
+                "expanded_query": expanded_query
+            }
+
+        return {
+            "decision": "VERIFIED_ANSWER",
+            "final_answer": draft_answer,
+            "retrieved_doc": retrieved_doc,
+            "ret_score": ret_prob,
+            "draft_answer": draft_answer,
+            "gen_score": faith_score,
+            "atomic_claims": atomic_claims,
+            "nli_label": verdict_label,
+            "model_used": chosen_model,
+            "verifier_model": verifier_used,
+            "expanded_query": expanded_query
+        }
+    except Exception as exc:
+        return {
+            "decision": "ERROR",
+            "final_answer": f"{T['api_error']} ({type(exc).__name__}: {exc})",
+            "retrieved_doc": None,
+            "ret_score": None,
+            "draft_answer": None,
+            "gen_score": None,
+            "nli_label": None,
+            "model_used": chosen_model,
+            "expanded_query": None
+        }
 
 # --- نوار کناری ---
 with st.sidebar:
@@ -587,32 +1000,58 @@ with st.sidebar:
                     st.rerun()
 
     with tab_train:
-        uploaded_file = st.file_uploader(T["upload_label"], type=["pdf", "txt"])
-        if uploaded_file is not None:
-            train_mode = st.radio(T["train_mode_label"], [T["train_mode_append"], T["train_mode_replace"]])
-            if st.button(T["train_btn"], type="primary", use_container_width=True):
+        gh_ready = bool(get_secret_or_env("GITHUB_TOKEN", "") and get_secret_or_env("GITHUB_REPO", ""))
+        if gh_ready:
+            st.caption("☁️ همگام‌سازی خودکار با GitHub فعال است.")
+        else:
+            st.caption("💾 ذخیره در پوشه `knowledge_base` (برای ماندگاری بعد از Rebuild سرور، GITHUB_TOKEN و GITHUB_REPO را در Secrets بگذارید).")
+
+        uploaded_files = st.file_uploader(
+            T["upload_label"],
+            type=["pdf", "txt"],
+            accept_multiple_files=True,
+            key="multi_kb_uploader"
+        )
+        if uploaded_files:
+            st.caption(f"📄 {len(uploaded_files)} فایل انتخاب شد: " + " ، ".join(f.name for f in uploaded_files))
+            train_mode = st.radio(
+                T["train_mode_label"],
+                [T["train_mode_append"], T["train_mode_replace"]],
+                key="kb_train_mode_radio"
+            )
+            if st.button(T["train_btn"], type="primary", use_container_width=True, key="batch_train_btn"):
                 with st.spinner(T["spinner_train"]):
-                    saved_file_path = os.path.join(KB_DIR, uploaded_file.name)
-                    with open(saved_file_path, "wb") as f:
-                        f.write(uploaded_file.getbuffer())
+                    batch_chunks = []
+                    uploaded_names = []
+                    for uf in uploaded_files:
+                        safe_name = os.path.basename(uf.name)
+                        saved_file_path = os.path.join(KB_DIR, safe_name)
+                        raw_file_bytes = uf.getvalue()
+                        with open(saved_file_path, "wb") as f:
+                            f.write(raw_file_bytes)
+                        file_chunks = extract_and_chunk_from_path(saved_file_path)
+                        batch_chunks.extend(file_chunks)
+                        uploaded_names.append(safe_name)
 
-                    new_chunks = extract_and_chunk_from_path(saved_file_path)
-                    if train_mode == T["train_mode_append"] and st.session_state.kb_meta is not None:
-                        final_chunks = st.session_state.chunks + new_chunks
-                        files_list = list(set(st.session_state.kb_meta["files"] + [uploaded_file.name]))
+                    if train_mode == T["train_mode_append"]:
+                        existing_chunks = list(st.session_state.chunks) if st.session_state.kb_meta is not None else []
+                        existing_files = list(st.session_state.kb_meta.get("files", [])) if st.session_state.kb_meta is not None else []
+                        final_chunks = existing_chunks + batch_chunks
+                        files_list = list(dict.fromkeys(existing_files + uploaded_names))
                     else:
-                        final_chunks = new_chunks
-                        files_list = [uploaded_file.name]
+                        final_chunks = batch_chunks
+                        files_list = list(dict.fromkeys(uploaded_names))
 
-                    meta = save_kb_to_disk(final_chunks, files_list)
+                    meta, gh_msg = save_kb_to_disk(final_chunks, files_list, sync_github=True)
                     st.session_state.chunks = final_chunks
                     st.session_state.kb_meta = meta
+                    st.session_state.gh_sync_status = gh_msg
 
                     st.session_state.defense_history["training_events"].append({
                         "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                        "file_name": uploaded_file.name,
+                        "file_name": " ، ".join(uploaded_names),
                         "mode": train_mode,
-                        "chunks_added": len(new_chunks),
+                        "chunks_added": len(batch_chunks),
                         "total_chunks_after": len(final_chunks)
                     })
                     save_defense_history(st.session_state.defense_history)
@@ -628,9 +1067,11 @@ with st.sidebar:
             st.divider()
             if st.button(T["reset_kb_btn"], use_container_width=True):
                 for fname in os.listdir(KB_DIR):
-                    if fname not in ("sessions.json", "defense_history.json", "audio_queries", "media_queries"):
-                        os.remove(os.path.join(KB_DIR, fname))
+                    fpath = os.path.join(KB_DIR, fname)
+                    if fname not in ("sessions.json", "defense_history.json", "audio_queries", "media_queries") and os.path.isfile(fpath):
+                        os.remove(fpath)
                 del st.session_state["kb_initialized"]
+                init_knowledge_base()
                 st.rerun()
 
     with tab_defense:
@@ -714,7 +1155,14 @@ with st.sidebar:
                     prog = st.progress(0)
                     for idx_r, r_item in enumerate(filtered_rows):
                         q_txt = (r_item.get("Question_Text") or r_item.get("Soru") or r_item.get("question")).strip()
-                        res_b = run_two_stage_pipeline(q_txt, is_batch_eval=True)
+                        res_b = run_two_stage_pipeline(
+                            q_txt,
+                            tau_ret_val=tau_ret,
+                            tau_gen_val=tau_gen,
+                            force_halluc=force_hallucination,
+                            verifier_choice=verifier_model_choice,
+                            is_batch_eval=True
+                        )
                         st.session_state.sessions_data["sessions"][run_sess_id]["messages"].append({
                             "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                             "code_version": st.session_state.code_version_tag,
@@ -794,12 +1242,13 @@ else:
     )
 
 if st.session_state.get("just_trained"):
-    st.success(T["train_success"])
+    extra_gh = st.session_state.get("gh_sync_status", "")
+    st.success(f"{T['train_success']} {extra_gh}".strip())
     st.session_state.just_trained = False
+    st.session_state.gh_sync_status = ""
 
 st.divider()
 
-# --- توابع صدا (بدون پرامپت توهم‌زا + تشخیص هوشمند ترکی و دری) ---
 def is_valid_transcript(text):
     if not text or len(text.strip()) < 2:
         return False
@@ -1031,350 +1480,6 @@ def analyze_image_or_video(file_obj, user_prompt_text=""):
         "gen_score": None, "nli_label": None, "model_used": None, "expanded_query": None
     }, saved_path, media_kind
 
-# --- توابع بازیابی و دو دروازه متنی ---
-def tokenize_text(text):
-    text = text.lower()
-    text = re.sub(r'[^\w\s]', ' ', text)
-    return [w for w in text.split() if len(w) > 1]
-
-def retrieve_top_candidates(search_text, chunks, top_k=10):
-    q_tokens = tokenize_text(search_text)
-    if not q_tokens:
-        return chunks[:top_k]
-
-    doc_tokens_list = [tokenize_text(c) for c in chunks]
-    N = len(chunks)
-    df = Counter()
-    for tokens in doc_tokens_list:
-        for t in set(tokens):
-            df[t] += 1
-
-    avgdl = sum(len(t) for t in doc_tokens_list) / max(N, 1)
-    k1, b = 1.5, 0.75
-    scored = []
-    for idx, doc_tokens in enumerate(doc_tokens_list):
-        tf = Counter(doc_tokens)
-        dl = len(doc_tokens)
-        score = 0.0
-        for qt in q_tokens:
-            if qt in tf:
-                idf = math.log((N - df[qt] + 0.5) / (df[qt] + 0.5) + 1.0)
-                num = tf[qt] * (k1 + 1)
-                den = tf[qt] + k1 * (1 - b + b * (dl / max(avgdl, 1)))
-                score += idf * (num / den)
-        scored.append((score, chunks[idx]))
-
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [c for _, c in scored[:top_k]]
-
-def get_groq_client_and_models():
-    active_key = get_active_api_key()
-    if not active_key or not active_key.isascii():
-        return None, []
-    client = Groq(api_key=active_key)
-    valid_models = []
-    try:
-        models_resp = client.models.list()
-        live_ids = [
-            m.id for m in getattr(models_resp, "data", [])
-            if getattr(m, "id", None)
-            and not any(kw in m.id.lower() for kw in EXCLUDED_MODEL_KEYWORDS)
-        ]
-        for pref in PREFERRED_MODELS:
-            if pref in live_ids and pref not in valid_models:
-                valid_models.append(pref)
-        for mid in live_ids:
-            if mid not in valid_models:
-                valid_models.append(mid)
-    except Exception:
-        pass
-
-    if not valid_models:
-        valid_models = list(PREFERRED_MODELS)
-    return client, valid_models
-
-def call_chat_with_fallback(client, model_candidates, messages, temperature=0.0):
-    seen = set()
-    last_err = None
-    for m in model_candidates:
-        if not m or m in seen:
-            continue
-        seen.add(m)
-        try:
-            resp = client.chat.completions.create(
-                messages=messages,
-                model=m,
-                temperature=temperature
-            )
-            raw_content = resp.choices[0].message.content or ""
-            clean_content = strip_thinking_tags(raw_content)
-            if clean_content:
-                return clean_content, m
-        except Exception as e:
-            last_err = e
-            err_msg = str(e).lower()
-            if any(k in err_msg for k in ("400", "404", "not_found", "decommissioned", "model", "invalid_request", "403", "access")):
-                continue
-            raise
-    if last_err:
-        raise last_err
-    return "", model_candidates[0]
-
-def expand_and_translate_query(query, client, model_candidates):
-    expand_prompt = f"""You are an expert Turkish-Dari/Persian Legal Translator and Search Query Generator.
-Translate or expand the user's question into formal Turkish legal terminology so it matches Turkish laws (such as Türk Medeni Kanunu, Türk Ceza Kanunu, İş Kanunu, Yabancılar ve Uluslararası Koruma Kanunu, Anayasa).
-
-Examples:
-- "در مورد اجازه کاری محصلان دوره ماستری در ترکیه چه قانونی است" -> "Türkiye'de yüksek lisans öğrencilerinin çalışma izni hakkı, yabancı öğrenci çalışma izni şartları, Madde 41"
-- "رنگ بیرق ترکیه چگونه است" -> "Türkiye bayrağının rengi ve şekli nasıldır, beyaz ay yıldızlı al bayrak, Madde 3"
-- "Yüksek lisans öğrencilerinin çalışma izni şartları nelerdir?" -> "Yüksek lisans öğrencilerinin çalışma izni hakkı, yabancı öğrenci çalışma izni şartları, Madde 41"
-
-User Question: {query}
-
-Output ONLY the formal Turkish legal search terms and question (no explanation, no thinking)."""
-
-    expanded, active_model = call_chat_with_fallback(
-        client,
-        model_candidates,
-        messages=[{"role": "user", "content": expand_prompt}],
-        temperature=0.0
-    )
-    return expanded if expanded else query, active_model
-
-def classify_intent_and_chat(query, client, model_candidates, kb_files_desc):
-    active_model = model_candidates[0] if model_candidates else None
-    clean_q = re.sub(r'[؟?!.،,\s]+', ' ', query.strip().lower()).strip()
-    quick_chat_phrases = {
-        "سلام", "درود", "خوبی", "چطوری", "سلام علیکم", "صبح بخیر", "شب بخیر", "تشکر", "ممنون",
-        "خوب استی", "خوب استی بخیر", "خوب هستی", "من هم خوشحالم", "من هم خوشهالم", "خوشحالم",
-        "به دری", "به دری صحبت کن", "فارسی صحبت کن",
-        "merhaba", "selam", "nasılsın", "iyiyim", "teşekkürler", "sağol", "günaydın", "iyi akşamlar",
-        "hi", "hello", "hey", "thanks", "slaaam", "salam"
-    }
-    service_keywords = (
-        "چه خدمات", "چی خدمات", "چیکار میت", "چیکار میکنی", "کی هستی", "تو کی هستی", "معرفی کن",
-        "مواردی که میتوانی", "همکاری کنی", "چه کمکی", "چی کمکی", "قابلیت", "کارایی",
-        "اسم تو چیست", "نام تو چیست", "به دری", "صحبت کن", "خوب استی", "خوشحال", "خوشهال",
-        "ne işe yarar", "hangi hizmet", "neler yapabilirsin", "sen kimsin", "yardım", "nasıl yardımcı"
-    )
-    is_chat = (clean_q in quick_chat_phrases) or any(kw in clean_q for kw in service_keywords)
-
-    if not is_chat and len(clean_q.split()) <= 12:
-        out, active_model = call_chat_with_fallback(
-            client,
-            model_candidates,
-            messages=[{"role": "user", "content": f"Classify the user message as CHAT (greetings, small talk, asking what this AI can do, asking for a list of services/capabilities) or RAG (asking a legal/factual question about laws/documents). Reply with ONE word: CHAT or RAG.\nMessage: {query}"}],
-            temperature=0.0
-        )
-        if "CHAT" in out.upper() and "RAG" not in out.upper():
-            is_chat = True
-
-    if is_chat:
-        if selected_lang == "دری (فارسی)":
-            lang_inst = "فقط و فقط به زبان فارسی دری روان، محترمانه و صمیمی پاسخ بده. هرگز به زبان عربی یا انگلیسی ننویس."
-        else:
-            lang_inst = "Sadece akıcı, nazik ve samimi bir Türkçe ile yanıt ver. Asla Arapça veya başka bir dil kullanma."
-
-        chat_prompt = f"""تو دستیار هوشمند «سیستم RAG چندوجهی با خودداری دو مرحله‌ای» هستی.
-{lang_inst}
-اگر کاربر پرسید در چه مواردی می‌توانی همکاری کنی یا چه خدماتی داری، به‌صورت منظم و شماره‌گذاری‌شده توضیح بده که:
-۱. پاسخ‌گویی دقیق به سؤالات حقوقی بر اساس منابع بارگذاری‌شده فعلی ({kb_files_desc})
-۲. پشتیبانی از پرسش متنی، صوتی (درک هم‌زمان زبان دری/فارسی و ترکی)، تصویر و ویدیو
-۳. جلوگیری هوشمند از دروغ و توهم با مکانیزم دو مرحله‌ای
-۴. ثبت کامل تاریخچه و لاگ‌های آزمایش برای ارائه و دفاع آکادمیک
-پیام کاربر: {query}"""
-        chat_reply, active_model = call_chat_with_fallback(
-            client,
-            model_candidates,
-            messages=[{"role": "user", "content": chat_prompt}],
-            temperature=0.3
-        )
-        return True, (chat_reply or "سلام! چطور می‌توانم کمکتان کنم؟"), active_model
-    return False, None, active_model
-
-def run_two_stage_pipeline(query, is_batch_eval=False):
-    client, model_candidates = get_groq_client_and_models()
-    if client is None or not model_candidates:
-        return {
-            "decision": "ERROR", "final_answer": T["api_error"],
-            "retrieved_doc": None, "ret_score": None, "draft_answer": None,
-            "gen_score": None, "nli_label": None, "model_used": None, "expanded_query": None
-        }
-
-    chosen_model = model_candidates[0]
-    try:
-        if not force_hallucination and not is_batch_eval:
-            kb_desc = " ، ".join(st.session_state.kb_meta["files"]) if st.session_state.kb_meta else T["default_source"]
-            is_casual, casual_reply, chosen_model = classify_intent_and_chat(query, client, model_candidates, kb_desc)
-            if is_casual:
-                return {
-                    "decision": "CONVERSATIONAL_CHAT",
-                    "final_answer": casual_reply,
-                    "retrieved_doc": "N/A (گفتگوی روزمره / راهنمای خدمات)",
-                    "ret_score": None,
-                    "draft_answer": casual_reply,
-                    "gen_score": None,
-                    "nli_label": "Intent: CHAT",
-                    "model_used": chosen_model,
-                    "expanded_query": None
-                }
-
-        prioritized = [chosen_model] + [m for m in model_candidates if m != chosen_model]
-
-        expanded_query, chosen_model = expand_and_translate_query(query, client, prioritized)
-        prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
-
-        candidates = retrieve_top_candidates(f"{expanded_query} {query}", st.session_state.chunks, top_k=10)
-        candidates_text = "\n\n".join([f"[Passage {i+1}]:\n{c}" for i, c in enumerate(candidates)])
-
-        rerank_prompt = f"""You are a Semantic Cross-Lingual Legal Retrieval Evaluator.
-Compare the User Question and its Turkish Legal Translation against the candidate Passages below.
-Select the passage that best answers the question and assign a relevance score from 0.0 to 1.0 (0.0 = unrelated; 0.85–1.0 = directly answers or defines the legal rule asked).
-
-Original Question: {query}
-Turkish Legal Query: {expanded_query}
-
-{candidates_text}
-
-Respond ONLY with valid JSON:
-{{"best_passage_index": 1, "relevance_score": 0.90}}"""
-
-        rr_raw, chosen_model = call_chat_with_fallback(
-            client,
-            prioritized,
-            messages=[{"role": "user", "content": rerank_prompt}],
-            temperature=0.0
-        )
-        prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
-
-        score_match = re.search(r'"relevance_score"\s*:\s*([0-9.]+)', rr_raw)
-        idx_match = re.search(r'"best_passage_index"\s*:\s*(\d+)', rr_raw)
-
-        ret_prob = float(score_match.group(1)) if score_match else 0.0
-        ret_prob = max(0.0, min(1.0, ret_prob))
-        best_idx = (int(idx_match.group(1)) - 1) if idx_match else 0
-        best_idx = max(0, min(len(candidates) - 1, best_idx))
-        retrieved_doc = candidates[best_idx]
-
-        if ret_prob < tau_ret:
-            return {
-                "decision": "ABSTAINED_STAGE_1",
-                "final_answer": T["abstain_1"],
-                "retrieved_doc": retrieved_doc,
-                "ret_score": ret_prob,
-                "draft_answer": None,
-                "gen_score": None,
-                "nli_label": None,
-                "model_used": chosen_model,
-                "expanded_query": expanded_query
-            }
-
-        if force_hallucination:
-            draft_answer = T["fake_hallucination"]
-        else:
-            gen_prompt = f"""{T['sys_prompt']}
-
-Context:
-{retrieved_doc}
-
-Question: {query}
-Answer:"""
-            draft_answer, chosen_model = call_chat_with_fallback(
-                client,
-                prioritized,
-                messages=[{"role": "user", "content": gen_prompt}],
-                temperature=0.0
-            )
-            prioritized = [chosen_model] + [m for m in prioritized if m != chosen_model]
-
-        if verifier_model_choice.startswith("auto"):
-            verifier_candidates = [m for m in model_candidates if m != chosen_model] + [chosen_model]
-        else:
-            verifier_candidates = [verifier_model_choice] + [m for m in model_candidates if m != verifier_model_choice]
-
-        ragas_prompt = f"""You are an Atomic-Claim Faithfulness Verifier.
-Decompose the Generated Answer into atomic factual claims, and verify EACH claim strictly against the Given Context (accounting for accurate Turkish <-> Dari/Persian translation).
-Assign supported=1 if the claim is strictly entailed by the Context, or supported=0 if not supported or contradicted.
-
-Given Context:
-{retrieved_doc}
-
-Generated Answer:
-{draft_answer}
-
-Respond ONLY with valid JSON:
-{{"claims": [{{"claim": "...", "supported": 1}}], "verdict": "entailment"}}"""
-
-        f_raw, verifier_used = call_chat_with_fallback(
-            client,
-            verifier_candidates,
-            messages=[{"role": "user", "content": ragas_prompt}],
-            temperature=0.0
-        )
-        atomic_claims = []
-        json_obj_match = re.search(r'\{.*\}', f_raw, flags=re.DOTALL)
-        if json_obj_match:
-            try:
-                parsed_f = json.loads(json_obj_match.group(0))
-                raw_claims = parsed_f.get("claims", [])
-                for c_item in raw_claims:
-                    if isinstance(c_item, dict) and "claim" in c_item:
-                        sup_val = 1 if int(c_item.get("supported", 0)) == 1 else 0
-                        atomic_claims.append({"claim": str(c_item["claim"]), "supported": sup_val})
-            except Exception:
-                atomic_claims = []
-
-        if atomic_claims:
-            faith_score = sum(c["supported"] for c in atomic_claims) / len(atomic_claims)
-        else:
-            f_match = re.search(r'"faithfulness_score"\s*:\s*([0-9.]+)', f_raw)
-            faith_score = 1.0 if (f_match and float(f_match.group(1)) >= 0.5) else 0.0
-
-        faith_score = max(0.0, min(1.0, faith_score))
-        v_match = re.search(r'"verdict"\s*:\s*"([^"]+)"', f_raw)
-        verdict_label = v_match.group(1) if v_match else ("entailment" if faith_score >= tau_gen else "contradiction")
-
-        if faith_score < tau_gen:
-            return {
-                "decision": "ABSTAINED_STAGE_2",
-                "final_answer": T["abstain_2"],
-                "retrieved_doc": retrieved_doc,
-                "ret_score": ret_prob,
-                "draft_answer": draft_answer,
-                "gen_score": faith_score,
-                "atomic_claims": atomic_claims,
-                "nli_label": verdict_label,
-                "model_used": chosen_model,
-                "verifier_model": verifier_used,
-                "expanded_query": expanded_query
-            }
-
-        return {
-            "decision": "VERIFIED_ANSWER",
-            "final_answer": draft_answer,
-            "retrieved_doc": retrieved_doc,
-            "ret_score": ret_prob,
-            "draft_answer": draft_answer,
-            "gen_score": faith_score,
-            "atomic_claims": atomic_claims,
-            "nli_label": verdict_label,
-            "model_used": chosen_model,
-            "verifier_model": verifier_used,
-            "expanded_query": expanded_query
-        }
-    except Exception as exc:
-        return {
-            "decision": "ERROR",
-            "final_answer": f"{T['api_error']} ({type(exc).__name__}: {exc})",
-            "retrieved_doc": None,
-            "ret_score": None,
-            "draft_answer": None,
-            "gen_score": None,
-            "nli_label": None,
-            "model_used": chosen_model,
-            "expanded_query": None
-        }
-
 def render_clean_turn(entry):
     res = entry["result"]
     t_ret_used = entry.get("tau_ret", tau_ret)
@@ -1441,7 +1546,6 @@ def render_clean_turn(entry):
 for past_entry in active_session["messages"]:
     render_clean_turn(past_entry)
 
-# --- انتخاب زبان صدا ---
 if "voice_lang_idx" not in st.session_state:
     st.session_state.voice_lang_idx = 0
 
@@ -1461,7 +1565,6 @@ elif st.session_state.voice_lang_idx == 2:
 else:
     active_voice_mode = "auto"
 
-# --- نوار ورودی یکپارچه پایین صفحه ---
 chat_submission = st.chat_input(
     T["chat_placeholder"],
     accept_file="multiple",
@@ -1493,7 +1596,13 @@ if chat_submission:
         if transcribed:
             display_query = f"{transcribed}" + (f" ({user_text})" if user_text else "")
             with st.spinner(T["spinner_process"]):
-                result = run_two_stage_pipeline(display_query)
+                result = run_two_stage_pipeline(
+                    display_query,
+                    tau_ret_val=tau_ret,
+                    tau_gen_val=tau_gen,
+                    force_halluc=force_hallucination,
+                    verifier_choice=verifier_model_choice
+                )
         else:
             st.error(T["audio_error"])
 
@@ -1506,7 +1615,13 @@ if chat_submission:
             if transcribed:
                 display_query = transcribed
                 with st.spinner(T["spinner_process"]):
-                    result = run_two_stage_pipeline(display_query)
+                    result = run_two_stage_pipeline(
+                        display_query,
+                        tau_ret_val=tau_ret,
+                        tau_gen_val=tau_gen,
+                        force_halluc=force_hallucination,
+                        verifier_choice=verifier_model_choice
+                    )
             else:
                 st.error(T["audio_error"])
         else:
@@ -1516,7 +1631,13 @@ if chat_submission:
 
     elif user_text:
         with st.spinner(T["spinner_process"]):
-            result = run_two_stage_pipeline(user_text)
+            result = run_two_stage_pipeline(
+                user_text,
+                tau_ret_val=tau_ret,
+                tau_gen_val=tau_gen,
+                force_halluc=force_hallucination,
+                verifier_choice=verifier_model_choice
+            )
 
     if result is not None:
         if len(active_session["messages"]) == 0:
